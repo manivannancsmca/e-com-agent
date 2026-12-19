@@ -1,0 +1,100 @@
+# Grafana Loki: stores the logs and answers queries (LogQL) from Grafana.
+#
+# One process ("monolithic" mode) that keeps everything on a local disk (the loki-data volume). Right for development
+# and small installations. Its limits, and how to move to production, are in monitoring/README.md.
+# Values written ${NAME:-default} come from environment variables (Loki is started with -config.expand-env=true).
+# Reference: https://grafana.com/docs/loki/latest/configure/
+
+# One tenant, no login. Never publish Loki's port to the internet: only Alloy and Grafana call it (see README).
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9095
+  log_level: info
+  # Internal messages between Loki's parts. The 4 MB default is too small for the first burst, when Alloy sends the
+  # earlier logs of every running container at once.
+  grpc_server_max_recv_msg_size: 16777216
+  grpc_server_max_send_msg_size: 16777216
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  replication_factor: 1          # one copy of every log line: there is only one Loki
+  ring:
+    kvstore:
+      store: inmemory            # no Consul/etcd needed with a single Loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+
+ingester:
+  # Write-ahead log: lines received but not yet saved in chunks survive a restart or crash of Loki.
+  wal:
+    enabled: true
+    dir: /loki/wal
+
+schema_config:
+  configs:
+    # How logs are stored from this date on. To change it later, ADD a new entry with a future date; never edit this one.
+    - from: "2025-01-01"
+      store: tsdb                # the recommended index
+      object_store: filesystem   # production: s3, gcs, azure ... (only this line and storage_config change)
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h              # one index per day; retention deletes whole days
+
+storage_config:
+  tsdb_shipper:
+    active_index_directory: /loki/tsdb-index
+    cache_location: /loki/tsdb-cache
+
+# The compactor merges the daily index files and deletes logs older than the retention period.
+compactor:
+  working_directory: /loki/compactor
+  compaction_interval: 10m
+  retention_enabled: true
+  retention_delete_delay: 2h     # time to change your mind before deleted logs are really gone
+  delete_request_store: filesystem
+
+limits_config:
+  # How long logs are kept. Set LOKI_RETENTION_PERIOD in monitoring/.env (for example 72h, 336h, 720h).
+  retention_period: ${LOKI_RETENTION_PERIOD:-168h}
+  # Lines older than this are refused (for example when an old log file is read for the first time).
+  reject_old_samples: true
+  reject_old_samples_max_age: 168h
+  # Ingestion limits, high enough for all services of this project on one machine.
+  ingestion_rate_mb: 16
+  ingestion_burst_size_mb: 32
+  per_stream_rate_limit: 8MB
+  per_stream_rate_limit_burst: 16MB
+  # A very long line (a huge stack trace) is shortened instead of refused.
+  max_line_size: 256KB
+  max_line_size_truncate: true
+  # Protects Loki from too many label combinations (see "labels" in the README: never use ids as labels).
+  max_global_streams_per_user: 5000
+  max_label_names_per_series: 15
+  # Query limits
+  max_query_series: 1000
+  max_entries_limit_per_query: 5000
+  # Fields such as correlation_id and trace_id are kept next to each line as "structured metadata", not as labels.
+  allow_structured_metadata: true
+  # Needed by Grafana's "Logs Drilldown" app (Explore > Logs).
+  volume_enabled: true
+
+# Groups similar lines into patterns, shown by Logs Drilldown.
+pattern_ingester:
+  enabled: true
+
+query_range:
+  results_cache:
+    cache:
+      embedded_cache:
+        enabled: true
+        max_size_mb: 100
+
+# Do not send usage statistics to Grafana Labs.
+analytics:
+  reporting_enabled: false

@@ -1,0 +1,21 @@
+# Build output
+target/
+*.class
+
+# Local secrets: never commit. Copy .env.example to .env instead.
+.env
+
+# IDE
+.idea/
+*.iml
+.vscode/*
+!.vscode/extensions.json
+.classpath
+.project
+.settings/
+
+# Logs and OS files
+*.log
+logs/
+.DS_Store
+Thumbs.db

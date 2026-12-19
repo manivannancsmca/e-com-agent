@@ -1,0 +1,232 @@
+# Local infrastructure for the Autonomous E-Commerce Operations Agent.
+# Usage:  cp .env.example .env   (first time only)
+#         docker compose up -d
+# Reset all data (fresh sample data, fresh dates): docker compose down -v
+name: ecom-agent
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      # Passed through to docker/mysql/init/01-create-databases.sh
+      USER_DB_PASSWORD: ${USER_DB_PASSWORD}
+      ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD}
+      INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD}
+      AGENT_DB_PASSWORD: ${AGENT_DB_PASSWORD}
+      NOTIFICATION_DB_PASSWORD: ${NOTIFICATION_DB_PASSWORD}
+      TZ: UTC
+    command: ["--default-time-zone=+00:00"]
+    ports:
+      # 3306 on the host is taken by a native MySQL service, so 3307 is used.
+      - "3307:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      # Admin (superuser) account, used only by the init script below.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
+      # Passed through to docker/postgres/init/01-create-policy-db.sh
+      POLICY_DB_PASSWORD: ${POLICY_DB_PASSWORD}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d policy_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Vector database, next to pgvector: the same policy vectors in a database made only for vectors
+  # (docs/12-qdrant.md). The policy service starts and answers without it; only /api/v1/policies/qdrant needs it.
+  # Dashboard: http://localhost:6333/dashboard (asks for the QDRANT_API_KEY from .env).
+  qdrant:
+    image: qdrant/qdrant:v1.20.4   # keep in step with qdrant-client.version in pom.xml (same 1.x)
+    environment:
+      # Every setting of Qdrant's config.yaml can be given as QDRANT__<SECTION>__<NAME>.
+      # The key is needed even on this machine: Qdrant answers calls from any web page open in the browser (CORS).
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY}
+      # Do not send usage statistics to Qdrant's makers.
+      QDRANT__TELEMETRY_DISABLED: "true"
+    ports:
+      # REST API and dashboard: open to the local network (the user's choice), so other computers can use the
+      # dashboard at http://<this computer's address>:6333/dashboard. There is no TLS: the key travels as plain text,
+      # so use a development key only. For this machine only, write "127.0.0.1:6333:6333" again.
+      - "6333:6333"
+      # gRPC, used by the policy service on this machine: not needed on the network.
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      # The image has no curl, so bash asks /readyz over a plain TCP connection.
+      test:
+        - "CMD"
+        - "bash"
+        - "-c"
+        - 'exec 3<>/dev/tcp/127.0.0.1/6333 && printf "GET /readyz HTTP/1.0\r\n\r\n" >&3 && grep -q "200 OK" <&3'
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Local LLM runtime (the user's choice: no cloud model). M2 uses it for embeddings only;
+  # M3 adds a chat model. CPU-only on this machine, which is fine for embeddings.
+  ollama:
+    image: ollama/ollama:0.40.22
+    environment:
+      # Keep a model in memory for 30 minutes after its last use, so searches stay fast.
+      OLLAMA_KEEP_ALIVE: 30m
+    ports:
+      # Ollama has no authentication: publish it on this machine only, never on the network.
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  # One-shot job: downloads the models the services need into the ollama-data volume, then exits.
+  # Already-downloaded models are only checked, not downloaded again.
+  ollama-pull-models:
+    image: ollama/ollama:0.40.22
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    # nomic-embed-text v1.5 produces 768-dimension vectors; policy_chunks.embedding is vector(768).
+    # The chat model is the agent's (M3); keep the default in step with agent-service's application.yml.
+    entrypoint: ["/bin/sh", "-c", "ollama pull nomic-embed-text:v1.5 && ollama pull ${AGENT_CHAT_MODEL:-qwen3.5:4b}"]
+    restart: "no"
+
+  # Chat model server for many customers at once (docs/11-model-serving-and-load-tests.md). Ollama on a CPU answers
+  # one message at a time; vLLM on a GPU answers dozens at the same time. NOT started by "docker compose up": it needs
+  # an NVIDIA GPU with 16 GB or more and the NVIDIA Container Toolkit, and this development machine has no GPU.
+  # On a GPU machine:  docker compose --profile gpu up -d vllm
+  # Then start agent-service with AGENT_CHAT_PROVIDER=openai and AGENT_OPENAI_BASE_URL=http://<gpu-host>:8000/v1.
+  # The first start downloads the model weights (about 9 GB) into the vllm-cache volume.
+  vllm:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.35.0}   # Qwen3.5 needs vLLM 0.17.0 or newer
+    profiles: ["gpu"]
+    command:
+      # The model's weights on Hugging Face, and the name the agent asks for: the same name as in Ollama, so the
+      # agent's settings, prices and reports stay the same (AGENT_CHAT_MODEL).
+      - "--model=${VLLM_MODEL:-Qwen/Qwen3.5-4B}"
+      - "--served-model-name=${AGENT_CHAT_MODEL:-qwen3.5:4b}"
+      # Tool calling for Qwen3.5 (vLLM's recipe for this model).
+      - "--enable-auto-tool-choice"
+      - "--tool-call-parser=qwen3_coder"
+      - "--reasoning-parser=qwen3"
+      # No "thinking" before answering, for every request (as think: false for Ollama): tool use works without it,
+      # and answers come much sooner.
+      - '--default-chat-template-kwargs={"enable_thinking": false}'
+      # The longest model call in tokens: system prompt + tool definitions + history + tool results. One call of the
+      # agent uses about 2,800 tokens and a message with three tool rounds about 9,000 in all (docs/11). A shorter
+      # limit leaves more GPU memory for requests at the same time.
+      - "--max-model-len=16384"
+      # Requests the server works on at the same time. All agent instances together should send about this many:
+      # instances x AGENT_MODEL_MAX_CONCURRENT. Find the best value with the model-server load test.
+      - "--max-num-seqs=${VLLM_MAX_NUM_SEQS:-64}"
+    environment:
+      # Clients must send this key (agent-service: AGENT_OPENAI_API_KEY). Empty: no key is asked for; only acceptable
+      # while the port is published on this machine only, as below.
+      VLLM_API_KEY: ${VLLM_API_KEY:-}
+    ports:
+      # Like Ollama, on this machine only. To serve agent-service on other machines, publish it on the network AND
+      # set VLLM_API_KEY.
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - vllm-cache:/root/.cache/huggingface
+    # vLLM's worker processes share memory.
+    shm_size: "8gb"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      # Downloading and loading the model takes minutes on the first start.
+      start_period: 15m
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD}"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+
+  kafka:
+    image: apache/kafka:4.4.0
+    environment:
+      # Single-node KRaft cluster (no ZooKeeper).
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # INTERNAL: other containers (Kafka UI). EXTERNAL: services running on the host.
+      KAFKA_LISTENERS: INTERNAL://:19092,CONTROLLER://:9093,EXTERNAL://:9092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Topics are declared explicitly by the owning services (M4), never created by typos.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_NUM_PARTITIONS: 3
+    ports:
+      - "9092:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.4.2
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:19092
+    ports:
+      - "8090:8080"
+
+volumes:
+  mysql-data:
+  postgres-data:
+  qdrant-data:
+  redis-data:
+  kafka-data:
+  ollama-data:
+  vllm-cache:

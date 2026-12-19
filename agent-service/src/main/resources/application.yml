@@ -1,0 +1,379 @@
+server:
+  port: 8085
+
+spring:
+  application:
+    name: agent-service
+  config:
+    import: "optional:file:.env[.properties],optional:file:../.env[.properties]"
+  threads:
+    virtual:
+      enabled: true
+  # Workflow state (replacement proposals, escalations, audit). Conversations stay in Redis.
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3307}/agent_db
+    username: agent_svc
+    password: ${AGENT_DB_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    # Trace context in the headers of every Kafka message, continued by the consumer (BRD NFR-3).
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
+    producer:
+      acks: all             # a message counts as sent only when the broker has stored it
+      properties:
+        max.block.ms: 10000 # do not wait longer than this for the broker when it is down
+    consumer:
+      # A new consumer group starts with the oldest messages, so events sent while this service was down are
+      # still handled. Each @KafkaListener has its own group, named after its id.
+      auto-offset-reset: earliest
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD}
+  http:
+    clients:
+      # Used by the Ollama client. A local model on a CPU can take minutes for a turn with several tool calls.
+      connect-timeout: 2s
+      read-timeout: 240s
+  ai:
+    model:
+      # The model server that answers the chat (docs/11-model-serving-and-load-tests.md):
+      #   ollama  the local Ollama container (the default; on a CPU it answers one request at a time)
+      #   openai  a model server with the OpenAI chat API, such as vLLM or SGLang on a GPU server (many at a time)
+      chat: ${AGENT_CHAT_PROVIDER:ollama}
+      # This service only chats: no embedding, decision, image, audio or moderation model.
+      embedding: none
+      decision: none
+      image: none
+      moderation: none
+      audio:
+        speech: none
+        transcription: none
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      chat:
+        # The same model name for every model server: agent.usage.chat-model (AGENT_CHAT_MODEL).
+        model: ${agent.usage.chat-model}
+        # Low temperature: answers should follow the tool results, not be creative.
+        temperature: 0.1
+        # Context window in tokens: system prompt + tool definitions + recent history + tool results.
+        num-ctx: 8192
+        # Upper limit for one answer, so a confused model cannot generate for minutes.
+        num-predict: 700
+        # "Thinking" models (qwen3.5) are much slower on a CPU when they think first. Tool use works without it.
+        think: false
+        # Keep the model loaded between messages (loading it takes several seconds).
+        keep-alive: 30m
+    # Used only with AGENT_CHAT_PROVIDER=openai: a model server with the OpenAI chat API, for example vLLM on a GPU
+    # server (docker-compose.yml, profile "gpu"). Its "thinking" is switched off on the server (vLLM's
+    # --default-chat-template-kwargs), as think: false does for Ollama above.
+    openai:
+      # Ends with /v1. vLLM and SGLang listen on port 8000.
+      base-url: ${AGENT_OPENAI_BASE_URL:http://localhost:8000/v1}
+      # The server's key (vLLM: VLLM_API_KEY). A server started without a key accepts any value.
+      api-key: ${AGENT_OPENAI_API_KEY:no-key}
+      # The whole model call, like spring.http.clients.read-timeout for Ollama.
+      timeout: 240s
+      # No automatic repeats. This client does not use ChatClientConfig.modelCallRetry, and its own repeats would also
+      # send timed-out and "busy" calls again, which only adds load to a model server that is already full.
+      max-retries: 0
+      chat:
+        model: ${agent.usage.chat-model}
+        temperature: 0.1
+        # Upper limit for one answer (num-predict for Ollama).
+        max-tokens: 700
+    # Failed model calls are NOT retried with spring.ai.retry: ChatClientConfig.modelCallRetry repeats a call once,
+    # and only when it never reached the model server. Spring AI's own retry would also repeat read timeouts and
+    # "busy" answers, which only adds load to a model server that is already overloaded.
+    tools:
+      limits:
+        # Most questions need 1-3 tool calls. A model that keeps calling tools is stopped and the customer gets
+        # an honest "could not complete" answer instead of a loop.
+        max-total-tool-calls: 8
+        max-calls-per-tool-default: 4
+        on-limit-exceeded: throw
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-set-uri: ${USER_SERVICE_URL:http://localhost:8081}/api/v1/auth/.well-known/jwks.json
+          issuer-uri: http://ecom-user-service
+          audiences: ecom-api
+
+# Chat tools call these services with the CUSTOMER'S OWN token, so each service applies its own ownership rules.
+# The background replacement workflow (no customer in the loop) calls them with this service's SERVICE token.
+clients:
+  user-service:
+    base-url: ${USER_SERVICE_URL:http://localhost:8081}
+    connect-timeout: 2s
+    read-timeout: 5s
+  order-service:
+    base-url: ${ORDER_SERVICE_URL:http://localhost:8082}
+    connect-timeout: 2s
+    read-timeout: 10s
+  # Product lookups and searches use its product-catalog MCP server (/api/v1/inventory/mcp, docs/13-mcp-server.md);
+  # the replacement workflow uses its REST API. Both use this address and these timeouts.
+  inventory-service:
+    base-url: ${INVENTORY_SERVICE_URL:http://localhost:8083}
+    connect-timeout: 2s
+    read-timeout: 5s
+  policy-service:
+    base-url: ${POLICY_SERVICE_URL:http://localhost:8084}
+    connect-timeout: 2s
+    read-timeout: 5s
+
+agent:
+  prompt:
+    # File src/main/resources/prompts/<version>.md. Reported with every answer and in the logs (BRD NFR-3).
+    # v2 (M4): replacement proposals, cancellations and escalation to a human.
+    # v3: status questions always read the current status again, reasons are asked for and never made up, and no
+    # offer to open a case the shop's systems already opened (docs/milestones/M4-agent-evaluation.md).
+    # v4: answers in English, Hindi, Tamil, Malayalam, Telugu or Kannada, and in English for any other language
+    # (the reply guard reads only these languages; docs/05-agent-workflow.md).
+    version: customer-agent-v4
+  memory:
+    # Conversations are short-term memory only. Orders and refunds are always read again from their services.
+    ttl: 2h
+    max-messages: 20
+  actions:
+    # How long a prepared action (refund request, replacement choice, cancellation) waits for the customer's
+    # confirmation.
+    ttl: 30m
+  replacement:
+    # How long a replacement proposal is valid (business decision, M4: 24 hours). Then it expires, the held stock is
+    # released and the order keeps the delayed item.
+    validity: 24h
+    # The stock of each option is held a little longer than the proposal is valid, so a customer who confirms at the
+    # last minute still finds it. The proposal's expiry releases the holds earlier.
+    hold-margin: 15m
+    # How often expired proposals are closed.
+    expiry-check-interval: 60s
+    draft:
+      # The proposal message is written by the language model and checked (names, prices, order number); when the
+      # model is off, slow or wrong, a fixed template is used instead.
+      model-enabled: true
+      timeout: 60s
+  escalation:
+    # A second failure in the same conversation within this time reuses the open case instead of opening another.
+    reuse-window: 1h
+  # Flow control for the language model (ModelCapacity, docs/05-agent-workflow.md "When the assistant is busy"). When
+  # the model is busy, a chat message waits for its turn; when too many wait, it is refused at once with "the
+  # assistant is busy" (503) instead of waiting minutes for a timeout, and no case is opened for a human. Counted per
+  # instance: the model server gets at most instances x max-concurrent requests at the same time.
+  model-capacity:
+    # Requests that use the model at the same time (chat messages and replacement-offer drafts). Match the model
+    # server: Ollama on a CPU answers one request at a time, and more would only wait inside Ollama, using up their
+    # read timeout there. A GPU server (vLLM, SGLang) takes many more: measure with a load test.
+    max-concurrent: ${AGENT_MODEL_MAX_CONCURRENT:1}
+    # Chat messages that may wait for a free place. One answer takes about 40 s on a CPU, so more than a few waiting
+    # messages could not be answered within max-wait anyway.
+    max-waiting: ${AGENT_MODEL_MAX_WAITING:3}
+    # How long a chat message may wait for a free place. With the answer itself, this must stay well below the
+    # gateway's 300 s for the chat (and the web app's VITE_CHAT_TIMEOUT_MS).
+    max-wait: ${AGENT_MODEL_MAX_WAIT:90s}
+  # AI chat rate limits, token budgets and cost (docs/10-ai-usage-budgets.md). Checked before the model is called,
+  # per customer (the id from the token), on every instance: the usage is in MySQL (ai_usage_records). An
+  # administrator can override any limit for one customer (PUT /api/v1/agent/usage/budgets/{customerId}).
+  usage:
+    rate-limit:
+      enabled: true          # requests per minute and per hour
+    budget-enforcement:
+      enabled: true          # daily and monthly requests, tokens and cost
+    # Where a day and a month start (daily limits renew at midnight here, monthly ones on the 1st).
+    time-zone: UTC
+    # The provider of the chat model (spring.ai.model.chat: ollama or openai, the server's API) and the model's name,
+    # used to find its price below. The model is chosen with the conversation evaluation
+    # (docs/milestones/M3-report.md); every model server uses this name (vLLM: --served-model-name).
+    chat-provider: ${AGENT_CHAT_PROVIDER:ollama}
+    chat-model: ${AGENT_CHAT_MODEL:qwen3.5:4b}
+    # The limits of every customer without an override. One message with tool calls uses about 5,000-15,000
+    # tokens on the local model (most of it the system prompt and the tool definitions).
+    default-budget:
+      requests-per-minute: 6
+      requests-per-hour: 60
+      daily-request-limit: 100
+      monthly-request-limit: 1500
+      daily-token-limit: 1000000
+      monthly-token-limit: 15000000
+      monthly-cost-limit: 20.00   # in pricing.currency
+    # Held from the budget while a message is answered, so parallel messages cannot overspend what is left. Replaced
+    # by the real usage when the answer is finished; usage above it is still recorded in full.
+    reservation:
+      input-tokens: 20000
+      output-tokens: 1000
+      # A reservation still open after this long is released (the instance stopped while answering). Longer than
+      # any answer can take (the model's read timeout is 240 s per call).
+      expire-after: 15m
+      expiry-check-interval: 60s
+    # Price per million tokens, input and output separately, per provider and model. The prices and the version are
+    # stored with each usage record. The local model costs nothing; set an internal cost here if wanted. A model
+    # without a price is recorded without a cost (a warning is logged).
+    pricing:
+      currency: USD
+      models:
+        - provider: ollama
+          model: qwen3.5:4b
+          input-cost-per-million-tokens: 0
+          output-cost-per-million-tokens: 0
+          version: local-zero-cost
+        - provider: ollama
+          model: qwen3.5:9b          # the larger model from the M3 evaluation (AGENT_CHAT_MODEL)
+          input-cost-per-million-tokens: 0
+          output-cost-per-million-tokens: 0
+          version: local-zero-cost
+        # The same models on the shop's own GPU server (vLLM, AGENT_CHAT_PROVIDER=openai). Set an internal cost here
+        # (the server's hourly price divided by the tokens it serves per hour) to see what the chat costs.
+        - provider: openai
+          model: qwen3.5:4b
+          input-cost-per-million-tokens: 0
+          output-cost-per-million-tokens: 0
+          version: self-hosted-zero-cost
+        - provider: openai
+          model: qwen3.5:9b
+          input-cost-per-million-tokens: 0
+          output-cost-per-million-tokens: 0
+          version: self-hosted-zero-cost
+        # A paid provider is added the same way (example values only):
+        # - provider: example-provider
+        #   model: example-model
+        #   input-cost-per-million-tokens: 2.00
+        #   output-cost-per-million-tokens: 10.00
+        #   version: 2026-12
+
+# Resilience (BRD NFR-4), used by DownstreamCall (calls to other services) and AgentChatService (the model).
+# A circuit breaker counts the recent calls of one service. When at least half of the last calls failed (5xx,
+# timeout, connection refused) or were slow, it OPENS: calls fail at once, without waiting for a timeout, and the
+# customer is handed to a human. After wait-duration-in-open-state a few trial calls decide whether it closes again.
+# 4xx answers ("not your order", "not eligible") are business answers and are ignored.
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        slow-call-duration-threshold: 3s
+        slow-call-rate-threshold: 80
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 2
+        ignore-exceptions:
+          - org.springframework.web.client.HttpClientErrorException
+          # An MCP tool error such as PRODUCT_NOT_FOUND: a business answer, like a 4xx.
+          - com.ecom.agent.downstream.ServiceRefusedException
+          # No SERVICE token: the User service is the problem, not the service being called.
+          - com.ecom.common.exception.DownstreamServiceException
+    instances:
+      order-service:
+        base-config: default
+      inventory-service:
+        base-config: default
+      policy-service:
+        base-config: default
+      # The local model is slow by nature (a minute per answer on a CPU), so only failures count, never slowness.
+      chat-model:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 5
+        minimum-number-of-calls: 3
+        failure-rate-threshold: 60
+        wait-duration-in-open-state: 60s
+        permitted-number-of-calls-in-half-open-state: 1
+        # Longer than the model's read timeout (spring.http.clients.read-timeout, 240 s): an answer can only be
+        # "slow" by failing. Without this the default 3 s rule counts every normal answer as slow and opens the breaker.
+        slow-call-duration-threshold: 300s
+        slow-call-rate-threshold: 100
+        ignore-exceptions:
+          - org.springframework.ai.model.tool.ToolCallLimitExceededException
+          # The model server answered "busy" (HTTP 503 or 429): it works, it is only full. An open breaker would hand
+          # every following customer to a human.
+          - com.ecom.agent.chat.ModelBusyException
+  # Only for calls that are safe to repeat (DownstreamCall.runSafeToRepeat): reads, and stock holds the Inventory
+  # service de-duplicates by reference. Refund requests, replacements and cancellations are never retried here.
+  retry:
+    configs:
+      default:
+        max-attempts: 2          # the first try and one retry
+        wait-duration: 300ms
+        retry-exceptions:
+          - org.springframework.web.client.ResourceAccessException    # connection refused, timeout
+          - org.springframework.web.client.HttpServerErrorException   # 5xx
+    instances:
+      order-service:
+        base-config: default
+      inventory-service:
+        base-config: default
+      policy-service:
+        base-config: default
+
+# This service's identity when calling other services (exchanged for a SERVICE token by the User service).
+service-auth:
+  client-id: agent-orchestrator
+  client-secret: ${AGENT_SERVICE_CLIENT_SECRET}
+
+# Kafka events go through the transactional outbox (platform-events); failing messages are retried, then moved to
+# <topic>.DLT.
+ecom:
+  events:
+    relay:
+      enabled: true
+      interval-ms: 1000
+    consumer:
+      max-retries: 3
+      retry-interval: 2s
+  # LoggingAspect (platform-logging): one chat turn with the local model takes up to a few minutes on a CPU, so
+  # only calls longer than this are logged as slow here (the shared default is 2 s).
+  logging:
+    aspect:
+      slow-call-threshold: 2m
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # prometheus: metrics for Prometheus and Grafana (BRD NFR-3). Open without a token, like health: service
+        # ports are internal (only the gateway is public, and it does not route /actuator), and the metrics carry
+        # no customer data.
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  # Prometheus pulls the metrics: nothing is pushed over OTLP.
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  # Distributed tracing (BRD NFR-3). Every request gets a trace id: it is written in every log line and passed on
+  # to the next service in HTTP headers (W3C traceparent) and Kafka message headers. 1.0 traces every request;
+  # use a lower value (for example 0.1) under real load.
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    # Spans are sent to an OTLP collector (Grafana Tempo, Jaeger, an OpenTelemetry Collector) only when enabled.
+    # Tracing itself stays on (trace ids in the logs, propagation to other services); this switches only the export.
+    export:
+      otlp:
+        enabled: ${TRACING_EXPORT_ENABLED:false}
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+# Logging: the shared settings (readable console with the correlation id, JSON log file for Grafana Loki, service
+# name and environment in every line) come from platform-logging: ecom-logging-defaults.yml. Override a value here
+# for this service only, for example DEBUG for its own classes (also shows LoggingAspect's "started" lines):
+# logging:
+#   level:
+#     com.ecom.agent: DEBUG

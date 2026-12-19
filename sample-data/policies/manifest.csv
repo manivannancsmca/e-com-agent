@@ -1,0 +1,10 @@
+# Sample policies, uploaded in this order by scripts/ingest-sample-policies.sh and by RetrievalEvaluationTest.
+# Order matters: general-returns 1.0 is uploaded first and then replaced by 2.0 (tests versioning).
+# Columns: file,documentKey,title,category,type,version,status,effectiveFrom  (no commas inside values)
+general-returns-v1.md,general-returns,Return Policy,general,returns,1.0,ACTIVE,2025-01-01
+general-returns-v2.md,general-returns,Return Policy,general,returns,2.0,ACTIVE,2026-01-01
+general-refunds.md,general-refunds,Refund Policy,general,refunds,1.0,ACTIVE,2026-01-01
+electronics-returns.md,electronics-returns,Electronics Returns Policy,electronics,returns,1.0,ACTIVE,2026-01-01
+non-returnable-items.md,non-returnable-items,Non-Returnable Items Policy,general,non-returnable,1.0,ACTIVE,2026-01-01
+shipping-policy.md,shipping-policy,Shipping and Delivery Policy,general,shipping,1.0,ACTIVE,2026-01-01
+warranty-policy.pdf,warranty-policy,Warranty Policy,electronics,warranty,1.0,ACTIVE,2026-01-01

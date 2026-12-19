@@ -1,0 +1,14 @@
+# Grafana loads every dashboard JSON file of /etc/grafana/dashboards (monitoring/grafana/dashboards) at start and
+# checks the folder for changes every 30 seconds.
+# Reference: https://grafana.com/docs/grafana/latest/administration/provisioning/#dashboards
+apiVersion: 1
+
+providers:
+  - name: microservices
+    folder: Microservices
+    type: file
+    disableDeletion: true     # the dashboards live in git; they cannot be deleted in the UI
+    allowUiUpdates: false     # to change one, edit the JSON file (or "Save as" a copy in the UI to experiment)
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards

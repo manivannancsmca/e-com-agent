@@ -1,0 +1,137 @@
+server:
+  port: 8084
+
+spring:
+  application:
+    name: policy-service
+  config:
+    import: "optional:file:.env[.properties],optional:file:../.env[.properties]"
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/policy_db
+    username: policy_svc
+    password: ${POLICY_DB_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    locations: classpath:db/migration
+  threads:
+    virtual:
+      enabled: true
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 11MB
+  http:
+    clients:
+      # Used by the Ollama client. Embedding a whole document on a CPU can take several seconds.
+      connect-timeout: 2s
+      read-timeout: 60s
+  ai:
+    model:
+      # This service only needs embeddings: do not create a chat or decision model.
+      chat: none
+      decision: none
+      embedding: ollama
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      embedding:
+        # Downloaded by the ollama-pull-models job in docker-compose.yml. 768-dimension vectors.
+        model: nomic-embed-text:v1.5
+        keep-alive: 30m
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-set-uri: ${USER_SERVICE_URL:http://localhost:8081}/api/v1/auth/.well-known/jwks.json
+          issuer-uri: http://ecom-user-service
+          audiences: ecom-api
+
+policy:
+  ingestion:
+    max-file-size: 10MB
+    max-pdf-pages: 200
+    max-chunks: 500
+    # Tokens are counted with the cl100k tokenizer; a policy section is usually well under this.
+    chunk-tokens: 350
+    chunk-overlap-tokens: 40
+  embedding:
+    model-name: ${spring.ai.ollama.embedding.model}
+    dimensions: 768
+    # nomic-embed-text is trained with these task prefixes; using them improves retrieval.
+    document-prefix: "search_document: "
+    query-prefix: "search_query: "
+    batch-size: 16
+  search:
+    default-top-k: 4
+    max-top-k: 10
+    candidate-pool-size: 20
+    # Both chosen with the retrieval evaluation (docs/milestones/M2-report.md, section "Tuning"):
+    # 0.60 kept 97% of answers in the top 3 and rejected 6 of 7 off-topic questions (0.55: 3 of 7).
+    min-similarity: 0.60
+    # Keyword ranking is much less precise than meaning on the sample policies: weighted equally (1.0) it
+    # lowered Hit@1 from 87% to 77%. A small weight still lets exact words (product names, "gift card") break
+    # ties between sections of similar meaning. Re-evaluate when product-specific documents with SKUs arrive.
+    keyword-weight: 0.25
+    rrf-k: 60
+  # Qdrant vector database, next to pgvector (docs/12-qdrant.md). Only /api/v1/policies/qdrant uses it: the service
+  # starts, and normal policy search works, without it.
+  qdrant:
+    host: ${QDRANT_HOST:localhost}
+    grpc-port: ${QDRANT_GRPC_PORT:6334}
+    api-key: ${QDRANT_API_KEY:}
+    # true for a Qdrant server with HTTPS, such as Qdrant Cloud.
+    use-tls: ${QDRANT_USE_TLS:false}
+    # A collection is to Qdrant what a table is to PostgreSQL.
+    collection: policy_chunks
+    # How long one call may take before the caller gets 503.
+    timeout: 10s
+    # Keep Qdrant in step by itself: a few seconds after a policy is uploaded, activated or retired, and at every
+    # sync-interval (repairs what was missed while Qdrant was down). false: only POST /api/v1/policies/qdrant/sync.
+    auto-sync: ${QDRANT_AUTO_SYNC:true}
+    sync-interval: 5m
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # prometheus: metrics for Prometheus and Grafana (BRD NFR-3). Open without a token, like health: service
+        # ports are internal (only the gateway is public, and it does not route /actuator), and the metrics carry
+        # no customer data.
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  # Prometheus pulls the metrics: nothing is pushed over OTLP.
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  # Distributed tracing (BRD NFR-3). Every request gets a trace id: it is written in every log line and passed on
+  # to the next service in HTTP headers (W3C traceparent) and Kafka message headers. 1.0 traces every request;
+  # use a lower value (for example 0.1) under real load.
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    # Spans are sent to an OTLP collector (Grafana Tempo, Jaeger, an OpenTelemetry Collector) only when enabled.
+    # Tracing itself stays on (trace ids in the logs, propagation to other services); this switches only the export.
+    export:
+      otlp:
+        enabled: ${TRACING_EXPORT_ENABLED:false}
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+# Logging: the shared settings (readable console with the correlation id, JSON log file for Grafana Loki, service
+# name and environment in every line) come from platform-logging: ecom-logging-defaults.yml. Override a value here
+# for this service only, for example DEBUG for its own classes (also shows LoggingAspect's "started" lines):
+# logging:
+#   level:
+#     com.ecom.policy: DEBUG

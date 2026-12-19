@@ -1,0 +1,16 @@
+# Files Docker never sends into an image build (docker/spring-service/Dockerfile builds from the repository root).
+
+# Secrets: never inside an image. Containers get them as environment variables when they start.
+.env
+**/.env
+
+# Build output, dependencies and logs: rebuilt or not needed inside the image
+**/target
+**/node_modules
+**/logs
+*.log
+
+# Version control and IDE folders
+.git
+.idea
+.vscode

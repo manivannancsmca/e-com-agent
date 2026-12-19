@@ -1,0 +1,23 @@
+# Grafana reads this file at every start: the Loki data source is always there, nobody has to add it by hand.
+# Reference: https://grafana.com/docs/grafana/latest/administration/provisioning/#data-sources
+apiVersion: 1
+
+datasources:
+  - name: Loki
+    uid: loki                 # the dashboards refer to this id
+    type: loki
+    access: proxy             # the browser talks to Grafana, Grafana talks to Loki (Loki is not published)
+    url: http://loki:3100     # the Loki container, on the monitoring network
+    isDefault: true
+    editable: false           # change this file, not the UI
+    jsonData:
+      maxLines: 1000          # lines per query in Explore and the logs panels
+      timeout: 60
+      # Turns every correlation id in a log line into a link: one click shows the logs of that request in ALL services.
+      derivedFields:
+        - name: correlationId
+          matcherRegex: '"correlationId":"([^"]+)"'
+          # "$$" is a literal "$": Grafana would otherwise read ${...} in this file as an environment variable.
+          url: '{service_name=~".+"} |= "$${__value.raw}"'
+          datasourceUid: loki
+          urlDisplayLabel: Logs of this request in all services

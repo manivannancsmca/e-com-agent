@@ -1,0 +1,3 @@
+# Adds the shared logging settings (ecom-logging-defaults.yml) before Spring Boot sets up logging.
+org.springframework.boot.EnvironmentPostProcessor=\
+com.ecom.logging.LoggingDefaultsEnvironmentPostProcessor

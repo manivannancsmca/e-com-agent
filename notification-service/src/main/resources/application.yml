@@ -1,0 +1,102 @@
+server:
+  port: 8086
+
+spring:
+  application:
+    name: notification-service
+  config:
+    import: "optional:file:.env[.properties],optional:file:../.env[.properties]"
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3307}/notification_db
+    username: notification_svc
+    password: ${NOTIFICATION_DB_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  threads:
+    virtual:
+      enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    # Trace context in the headers of every Kafka message, continued by the consumer (BRD NFR-3).
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
+    producer:
+      # This service publishes nothing itself; the producer only copies failing messages to <topic>.DLT.
+      acks: all
+      properties:
+        max.block.ms: 10000
+    consumer:
+      # A new consumer group starts with the oldest messages, so events sent while this service was down still
+      # become notifications. Each @KafkaListener has its own group, named after its id.
+      auto-offset-reset: earliest
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # Public key published by the User service. Tokens must also have this issuer and audience.
+          jwk-set-uri: ${USER_SERVICE_URL:http://localhost:8081}/api/v1/auth/.well-known/jwks.json
+          issuer-uri: http://ecom-user-service
+          audiences: ecom-api
+
+notification:
+  # How many notifications GET /api/v1/notifications returns, newest first.
+  page-size: 50
+  channels:
+    # Writes one line per notification (id, type and recipient; never the message text). The in-app inbox is
+    # always on: it is the stored notification.
+    log-enabled: true
+
+# Failing messages are retried, then moved to <topic>.DLT (platform-events).
+ecom:
+  events:
+    consumer:
+      max-retries: 3
+      retry-interval: 1s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # prometheus: metrics for Prometheus and Grafana (BRD NFR-3). Open without a token, like health: service
+        # ports are internal (only the gateway is public, and it does not route /actuator), and the metrics carry
+        # no customer data.
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  # Prometheus pulls the metrics: nothing is pushed over OTLP.
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  # Distributed tracing (BRD NFR-3). Every request gets a trace id: it is written in every log line and passed on
+  # to the next service in HTTP headers (W3C traceparent) and Kafka message headers. 1.0 traces every request;
+  # use a lower value (for example 0.1) under real load.
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    # Spans are sent to an OTLP collector (Grafana Tempo, Jaeger, an OpenTelemetry Collector) only when enabled.
+    # Tracing itself stays on (trace ids in the logs, propagation to other services); this switches only the export.
+    export:
+      otlp:
+        enabled: ${TRACING_EXPORT_ENABLED:false}
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+# Logging: the shared settings (readable console with the correlation id, JSON log file for Grafana Loki, service
+# name and environment in every line) come from platform-logging: ecom-logging-defaults.yml. Override a value here
+# for this service only, for example DEBUG for its own classes (also shows LoggingAspect's "started" lines):
+# logging:
+#   level:
+#     com.ecom.notification: DEBUG

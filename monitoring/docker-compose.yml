@@ -1,0 +1,148 @@
+# Centralized logging for all microservices:
+#   Grafana Alloy  collects the logs (Docker containers + logs/*.json of services running on this computer)
+#   Grafana Loki   stores them
+#   Grafana        shows them: http://localhost:3000  (dashboard "Microservices Logs")
+#
+# Separate from the application's docker-compose.yml, so it can be started and stopped on its own.
+# Usage, from the repository root (details and troubleshooting: monitoring/README.md):
+#   cp monitoring/.env.example monitoring/.env           first time only; set GRAFANA_ADMIN_PASSWORD
+#   docker compose -f monitoring/docker-compose.yml up -d
+#   docker compose -f monitoring/docker-compose.yml ps     wait until loki, alloy and grafana are "healthy"
+#   docker compose -f monitoring/docker-compose.yml down   stop (the logs stay in the loki-data volume)
+name: ecom-monitoring
+
+# The monitoring containers' own Docker logs: rotate them so they never fill the disk.
+x-logging: &container-logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  loki:
+    # The official Loki image has no shell and no wget ("distroless"), so it cannot check its own health. This adds
+    # one small static program (busybox, about 1 MB) used only by the health check below.
+    build:
+      dockerfile_inline: |
+        FROM busybox:1.37.0-musl AS busybox
+        FROM grafana/loki:3.7.11
+        COPY --from=busybox /bin/busybox /busybox
+    image: ecom-monitoring/loki:3.7.11
+    command: ["-config.file=/etc/loki/loki-config.yml", "-config.expand-env=true"]
+    environment:
+      LOKI_RETENTION_PERIOD: ${LOKI_RETENTION_PERIOD:-168h}
+    ports:
+      # This computer only, for curl and troubleshooting. Never publish Loki to the network: it has no login.
+      - "127.0.0.1:${LOKI_PORT:-3100}:3100"
+    volumes:
+      - ./loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki-data:/loki            # logs, index and write-ahead log: survive restarts and "down" (not "down -v")
+    networks: [monitoring]
+    healthcheck:
+      test: ["CMD", "/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3100/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s            # Loki reports "ready" about 15 s after it started
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    restart: unless-stopped
+    logging: *container-logs
+
+  alloy:
+    image: grafana/alloy:v1.22.1
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data    # remembers how far every container and file has been read
+      - /etc/alloy/config.alloy
+    environment:
+      # The "environment" label of logs that do not carry their own.
+      LOG_ENVIRONMENT: ${LOG_ENVIRONMENT:-development}
+    ports:
+      # Alloy's web page (pipeline and health of every component): http://localhost:12345. This computer only.
+      - "127.0.0.1:${ALLOY_PORT:-12345}:12345"
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - alloy-data:/var/lib/alloy/data
+      # Docker socket: lets Alloy list the containers and read their logs. Only Alloy gets it. Whoever can use the
+      # socket controls Docker (":ro" does not change that), so see "Security" in the README before production.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # The repository, read-only: Alloy reads logs/*.json and */logs/*.json of services running on this computer.
+      - ${ECOM_PROJECT_DIR:-..}:/workspace:ro
+    networks: [monitoring]
+    depends_on:
+      loki:
+        condition: service_healthy
+    healthcheck:
+      # The image has bash but no curl: ask /-/ready over a plain TCP connection.
+      test:
+        - "CMD"
+        - "bash"
+        - "-c"
+        - 'exec 3<>/dev/tcp/127.0.0.1/12345 && printf "GET /-/ready HTTP/1.0\r\n\r\n" >&3 && grep -q "200 OK" <&3'
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    restart: unless-stopped
+    logging: *container-logs
+
+  grafana:
+    image: grafana/grafana:13.3.3
+    environment:
+      # Login. The password comes from monitoring/.env (git-ignored) and is only applied when the grafana-data volume
+      # is created; to change it later see the README.
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in monitoring/.env (copy monitoring/.env.example)}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      # Open the logs dashboard after login.
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/microservices-logs.json
+      # No usage statistics, update checks or news feed.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    ports:
+      # This computer only. To let colleagues open it, write "${GRAFANA_PORT:-3000}:3000" and use a strong password.
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      # Loki data source and dashboard folder, created at every start
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro       # the dashboard JSON files
+      - grafana-data:/var/lib/grafana                         # users, preferences, your own saved dashboards
+    networks: [monitoring]
+    depends_on:
+      loki:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    restart: unless-stopped
+    logging: *container-logs
+
+volumes:
+  loki-data:
+  alloy-data:
+  grafana-data:
+
+networks:
+  # Only the three monitoring containers. Alloy reads the application containers' logs through the Docker socket,
+  # so it does not need to be on their network.
+  monitoring:
+    name: ecom-monitoring

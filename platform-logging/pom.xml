@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.ecom</groupId>
+        <artifactId>ecom-agent-platform</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>platform-logging</artifactId>
+    <name>platform-logging</name>
+    <description>
+        Logging for every service, in one place: the shared logging settings (readable console, JSON log file for
+        Grafana Alloy, service name and environment in every line) and a Spring AOP aspect that logs calls to
+        business methods, so the business code needs no logging statements for that. Works in servlet and
+        reactive services. See README.md.
+    </description>
+
+    <dependencies>
+        <!-- Spring Boot core: SLF4J + Logback, structured (JSON) logging, YAML support -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter</artifactId>
+        </dependency>
+        <!-- Spring AOP + AspectJ annotations, for LoggingAspect -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aspectj</artifactId>
+        </dependency>
+        <!-- Only for the @RestController annotation the aspect looks for. Every service has it already
+             (through webmvc or webflux); AspectJ refuses a pointcut that names a class it cannot find. -->
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-web</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

@@ -1,0 +1,73 @@
+# Logging settings shared by EVERY service. They come from platform-logging, so each service gets them by
+# depending on that module: nothing to copy into the services.
+#
+# These values have the LOWEST priority: a service's own application.yml, the .env file, environment variables
+# and command-line arguments all override them. Example: logging.level.com.ecom.order=DEBUG in order-service.
+#
+# Where the logs go (details in monitoring/README.md):
+#   console  readable text in the IDE and terminal; JSON in Docker containers (LOG_CONSOLE_FORMAT=ecs)
+#   file     logs/<service>.<date>.<n>.json, one JSON object per line, read by Grafana Alloy and sent to Loki
+
+logging:
+  # The Logback configuration (console + JSON file). It reads the values below; read it to see how they are used.
+  config: classpath:ecom-logback-spring.xml
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Console (standard output)
+  # ---------------------------------------------------------------------------------------------------------------
+  pattern:
+    # Readable text: level, service name and correlation id, for example  INFO [order-service,4f9c2a...]
+    level: "%5p [${spring.application.name:},%X{correlationId:-}]"
+  structured:
+    format:
+      # Empty: the readable text above. "ecs": one JSON object per line (Elastic Common Schema). The Docker image
+      # (docker/spring-service/Dockerfile) sets LOG_CONSOLE_FORMAT=ecs, because there Alloy reads the console.
+      console: ${LOG_CONSOLE_FORMAT:}
+    ecs:
+      service:
+        # Becomes the "environment" label in Grafana (development, test, production ...). The service name is
+        # spring.application.name and the version comes from the jar, both added automatically.
+        environment: ${APP_ENVIRONMENT:development}
+
+ecom:
+  logging:
+    # -------------------------------------------------------------------------------------------------------------
+    # JSON log file, for services running on this computer (from the IDE, mvn spring-boot:run or java -jar).
+    # Always JSON: it is written for Grafana Alloy, not for people.
+    # -------------------------------------------------------------------------------------------------------------
+    file:
+      # Docker containers set LOG_FILE_ENABLED=false: Alloy reads their console instead.
+      enabled: ${LOG_FILE_ENABLED:true}
+      # Relative to the folder the service was started from: logs/ in the repository root (java -jar ...) or in the
+      # module (mvn -pl <service> spring-boot:run). Alloy reads both. The tests write to target/test-logs instead
+      # (LOG_DIRECTORY is set in the root pom.xml), so Alloy never sends test logs.
+      directory: ${LOG_DIRECTORY:logs}
+      # File names: <service>.<date>.<n>.json, for example order-service.2026-12-17.0.json. When a file reaches
+      # max-file-size the service continues in the next number (.1.json); every day starts with .0.json.
+      max-file-size: 20MB
+      # Days of files kept, and the most all files of one service may use together; older files are deleted.
+      max-history: 7
+      total-size-cap: 200MB
+
+    # -------------------------------------------------------------------------------------------------------------
+    # LoggingAspect: logs calls to the business methods of @Service and @RestController classes (see its Javadoc)
+    # -------------------------------------------------------------------------------------------------------------
+    aspect:
+      # false switches the aspect off. The logging settings above stay.
+      enabled: true
+      # A call that takes longer than this is logged as a WARN ("... completed in 3120 ms, slower than 2000 ms").
+      slow-call-threshold: 2s
+      # Exceptions that are a normal answer to the caller, not a fault: not found, conflict, invalid input, broken
+      # business rule, not logged in, not allowed, over a usage limit. The aspect logs them at INFO without a stack
+      # trace; every other exception at WARN. Subclasses count too. A class a service does not have is skipped.
+      expected-exceptions:
+        - com.ecom.common.exception.NotFoundException
+        - com.ecom.common.exception.ConflictException
+        - com.ecom.common.exception.InvalidRequestException
+        - com.ecom.common.exception.BusinessRuleException
+        - com.ecom.common.security.CurrentUser$NotAUserException
+        - com.ecom.user.auth.AuthService$AuthFailedException
+        - com.ecom.agent.usage.UsageRefusedException
+        - org.springframework.security.access.AccessDeniedException
+        - org.springframework.security.core.AuthenticationException
+        - jakarta.validation.ValidationException

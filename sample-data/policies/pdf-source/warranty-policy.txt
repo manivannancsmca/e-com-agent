@@ -1,0 +1,16 @@
+TITLE Warranty Policy
+Sample policy for development and testing. Version 1.0, in effect from 1 January 2026.
+This document is ingested as a PDF (warranty-policy.pdf) to test PDF parsing; this text file is its source.
+HEADING 1. Warranty period
+Electronics sold by us carry a limited warranty of 12 months from the delivery date.
+The warranty covers manufacturing defects in materials and workmanship that appear during normal use.
+HEADING 2. What is not covered
+The warranty does not cover accidental damage, liquid damage, normal wear and tear, cosmetic scratches, or damage caused by repairs made by anyone other than an authorised service centre.
+Batteries are covered for 6 months, because their capacity naturally decreases with use.
+PAGEBREAK
+HEADING 3. How to make a warranty claim
+Contact customer support with your order number, the product and a short description of the fault.
+A support agent reviews every warranty claim; claims are not approved automatically.
+HEADING 4. Repair or replacement
+An accepted warranty claim is resolved by repairing the product or replacing it with the same or an equivalent model.
+A warranty claim is not a return: the return windows and refund rules of the Return Policy and Refund Policy do not apply.

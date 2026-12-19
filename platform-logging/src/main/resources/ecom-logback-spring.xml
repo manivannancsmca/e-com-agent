@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Logback configuration of every service (platform-logging). It is selected by logging.config in
+  ecom-logging-defaults.yml; a service that needs something else sets logging.config to its own file.
+  The values below come from the Spring configuration (springProperty), so change them in YAML, not here.
+
+  Two outputs:
+    CONSOLE    readable text, or one JSON object per line when LOG_CONSOLE_FORMAT=ecs (Docker containers), the same
+               as Spring Boot's own console output.
+    JSON_FILE  logs/<service>.<date>.<n>.json, one JSON object per line (Elastic Common Schema), for services that
+               run on this computer: Grafana Alloy reads these files. Off when LOG_FILE_ENABLED=false (containers).
+
+  Why not Spring Boot's own log file (logging.file.name)? It rotates by RENAMING the full file and starting a new one
+  with the same name. Alloy reads the files through a Windows folder mounted into Docker, and such a folder does not
+  always show a renamed file correctly at once: in a test Alloy then read the old content thousands of times. Here the
+  file being written already has its final name (date and number), so rotating only starts the next file (.1.json,
+  then the next day .0.json again): no file is ever renamed, and Alloy finds the new file by its *.json name.
+
+  Choices are made with Logback's own conditions (no extra library): a <condition> element decides, and the <if>
+  right after it runs its <then> or <else> part. Expressions can use isNull("X"), propertyEquals("X", "value"), !,
+  || and &amp;&amp; (written that way in XML). See https://logback.qos.ch/manual/configuration-conditional.html
+-->
+<configuration>
+    <!-- Spring Boot's defaults: the console pattern (with logging.pattern.level), levels of noisy libraries ... -->
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <!-- Values from the Spring configuration: ecom-logging-defaults.yml, application.yml, environment variables -->
+    <springProperty scope="context" name="APP_NAME" source="spring.application.name" defaultValue="application"/>
+    <springProperty scope="context" name="CONSOLE_FORMAT" source="logging.structured.format.console" defaultValue=""/>
+    <springProperty scope="context" name="JSON_FILE_ENABLED" source="ecom.logging.file.enabled" defaultValue="true"/>
+    <springProperty scope="context" name="JSON_FILE_DIRECTORY" source="ecom.logging.file.directory" defaultValue="logs"/>
+    <springProperty scope="context" name="JSON_FILE_MAX_SIZE" source="ecom.logging.file.max-file-size" defaultValue="20MB"/>
+    <springProperty scope="context" name="JSON_FILE_MAX_HISTORY" source="ecom.logging.file.max-history" defaultValue="7"/>
+    <springProperty scope="context" name="JSON_FILE_TOTAL_SIZE_CAP" source="ecom.logging.file.total-size-cap" defaultValue="200MB"/>
+
+    <!-- CONSOLE: readable text, unless logging.structured.format.console (LOG_CONSOLE_FORMAT) names a JSON format -->
+    <condition class="ch.qos.logback.core.boolex.ExpressionPropertyCondition">
+        <expression>isNull("CONSOLE_FORMAT") || propertyEquals("CONSOLE_FORMAT", "")</expression>
+    </condition>
+    <if>
+        <then>
+            <!-- Spring Boot's own console appender: the readable text pattern -->
+            <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+        </then>
+        <else>
+            <!-- Like Spring Boot's structured-console-appender.xml, but with the format read above. (Boot hands that
+                 file the format as a JVM system property, which keeps the value of the first application started in
+                 the JVM: tests start many.) -->
+            <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+                <filter class="ch.qos.logback.classic.filter.ThresholdFilter">
+                    <level>${CONSOLE_LOG_THRESHOLD}</level>
+                </filter>
+                <encoder class="org.springframework.boot.logging.logback.StructuredLogEncoder">
+                    <format>${CONSOLE_FORMAT}</format>
+                    <charset>${CONSOLE_LOG_CHARSET}</charset>
+                </encoder>
+            </appender>
+        </else>
+    </if>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+
+    <!-- JSON_FILE: one JSON object per line, rotated by size and by day, never renamed -->
+    <condition class="ch.qos.logback.core.boolex.PropertyEqualityCondition">
+        <key>JSON_FILE_ENABLED</key>
+        <value>true</value>
+    </condition>
+    <if>
+        <then>
+            <appender name="JSON_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+                <!-- No <file> element on purpose: the name comes from fileNamePattern (see the top of this file). -->
+                <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+                    <fileNamePattern>${JSON_FILE_DIRECTORY}/${APP_NAME}.%d{yyyy-MM-dd}.%i.json</fileNamePattern>
+                    <maxFileSize>${JSON_FILE_MAX_SIZE}</maxFileSize>
+                    <maxHistory>${JSON_FILE_MAX_HISTORY}</maxHistory>
+                    <totalSizeCap>${JSON_FILE_TOTAL_SIZE_CAP}</totalSizeCap>
+                </rollingPolicy>
+                <!-- Spring Boot's JSON encoder: adds service.name, service.version, service.environment -->
+                <encoder class="org.springframework.boot.logging.logback.StructuredLogEncoder">
+                    <format>ecs</format>
+                    <charset>UTF-8</charset>
+                </encoder>
+            </appender>
+            <!-- A second <root> only adds this appender; Logback does not allow an <if> inside <root>. -->
+            <root>
+                <appender-ref ref="JSON_FILE"/>
+            </root>
+        </then>
+    </if>
+</configuration>

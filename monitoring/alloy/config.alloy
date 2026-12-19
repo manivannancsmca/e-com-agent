@@ -1,0 +1,234 @@
+// =====================================================================================================================
+// Grafana Alloy: collects the logs of every service and sends them to Grafana Loki.
+//
+//   A. services running in Docker containers (their console):
+//        discovery.docker -> discovery.relabel "containers" -> loki.source.docker -----+
+//                                                                                     +-> loki.process -> loki.write -> Loki
+//   B. services running on this computer, from the IDE or a terminal (logs/<service>.<date>.<n>.json):
+//        local.file_match -> discovery.relabel "local_files" -> loki.source.file ------+
+//
+// Labels every log line gets (keep them few and stable: they are Loki's index):
+//   service_name  order-service, user-service, mysql ...   (spring.application.name for our services)
+//   environment   development, test, production ...
+//   level         ERROR, WARN, INFO, DEBUG, TRACE
+//   container     the Docker container name (Docker only)
+//   source        docker or local-file
+// Values that change all the time (correlation id, trace id, order id, user id) are NEVER labels: they stay in the
+// JSON line, and correlation_id and trace_id are also kept as "structured metadata" (searchable, not indexed).
+//
+// Alloy's web page shows every component and its health: http://localhost:12345
+// Reference: https://grafana.com/docs/alloy/latest/reference/components/
+// =====================================================================================================================
+
+logging {
+	level  = "info"
+	format = "logfmt"
+}
+
+// Lets you watch log lines flow through a component in Alloy's web page ("Live debugging").
+livedebugging {
+	enabled = true
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A. Docker containers
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Lists the running containers every 5 seconds, through the Docker socket (read-only use: list containers, read logs).
+// A container that starts later is found automatically: nothing to configure per service.
+discovery.docker "containers" {
+	host             = "unix:///var/run/docker.sock"
+	refresh_interval = "5s"
+}
+
+// Decides which containers to read and gives their log lines labels.
+discovery.relabel "containers" {
+	targets = discovery.docker.containers.targets
+
+	// Skip a container that has the Docker label  logging=disabled
+	rule {
+		source_labels = ["__meta_docker_container_label_logging"]
+		regex         = "disabled"
+		action        = "drop"
+	}
+
+	// Skip the short-lived databases and brokers that the automated tests start (Testcontainers, "mvn verify").
+	rule {
+		source_labels = ["__meta_docker_container_label_org_testcontainers"]
+		regex         = "true"
+		action        = "drop"
+	}
+
+	// Skip the monitoring stack itself (Loki, Alloy, Grafana). Its own logs: docker compose logs <service>
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+		regex         = "ecom-monitoring"
+		action        = "drop"
+	}
+
+	// container = the container name without Docker's leading "/", for example ecom-agent-kafka-1
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "container"
+	}
+
+	// service_name = the container name (containers started with "docker run --name ...") ...
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "service_name"
+	}
+
+	// ... or better, the Docker Compose service name (kafka, mysql, order-service ...) when there is one.
+	// For our Spring Boot services the name in the JSON line wins anyway (see loki.process below).
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		regex         = "(.+)"
+		target_label  = "service_name"
+	}
+
+	// environment = this Alloy's default; a container can set its own with the Docker label  environment=<name>
+	rule {
+		target_label = "environment"
+		replacement  = coalesce(sys.env("LOG_ENVIRONMENT"), "development")
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_environment"]
+		regex         = "(.+)"
+		target_label  = "environment"
+	}
+
+	rule {
+		target_label = "source"
+		replacement  = "docker"
+	}
+}
+
+// Reads the console output (stdout and stderr) of the chosen containers through the Docker API.
+// Alloy remembers how far it has read every container (in the alloy-data volume), so a restart of Alloy or of a
+// container neither loses nor repeats lines. Do NOT also read /var/lib/docker/containers: that would read twice.
+loki.source.docker "containers" {
+	host             = "unix:///var/run/docker.sock"
+	targets          = discovery.relabel.containers.output
+	refresh_interval = "5s"
+	forward_to       = [loki.process.services.receiver]
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// B. Services running on this computer (IDE, mvn spring-boot:run, java -jar)
+//
+// A process on Windows has no Docker console to read, so every service also writes its logs as JSON to
+// logs/<service>.<date>.<n>.json, for example logs/order-service.2026-12-17.0.json (platform-logging).
+// docker-compose.yml mounts the repository at /workspace (read-only), and Alloy reads:
+//   /workspace/logs/*.json            started from the repository root (java -jar order-service/target/...)
+//   /workspace/<module>/logs/*.json   started from the module folder (mvn -pl order-service spring-boot:run, IDE)
+// A full file is never renamed: the service continues in the next file (.1.json, the next day .0.json again), which
+// Alloy finds by its *.json name and reads from the start. Other files, such as *.log, are ignored.
+// ---------------------------------------------------------------------------------------------------------------------
+
+local.file_match "local_files" {
+	path_targets = [
+		{"__path__" = "/workspace/logs/*.json"},
+		{"__path__" = "/workspace/*/logs/*.json"},
+	]
+	sync_period = "5s" // a new service's file is found within 5 seconds
+}
+
+discovery.relabel "local_files" {
+	targets = local.file_match.local_files.targets
+
+	// service_name = the file name up to its first dot: order-service.2026-12-17.0.json -> order-service
+	// (the JSON line's own service name wins anyway)
+	rule {
+		source_labels = ["__path__"]
+		regex         = ".*/([^/.]+)[^/]*\\.json"
+		target_label  = "service_name"
+	}
+
+	rule {
+		target_label = "environment"
+		replacement  = coalesce(sys.env("LOG_ENVIRONMENT"), "development")
+	}
+
+	rule {
+		target_label = "source"
+		replacement  = "local-file"
+	}
+}
+
+// Follows the files like "tail -f", polling them (works on Windows folders mounted into Docker). Remembers its
+// position in every file (alloy-data volume), so a restart of Alloy continues where it stopped.
+loki.source.file "local_files" {
+	targets    = discovery.relabel.local_files.output
+	forward_to = [loki.process.services.receiver]
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Processing: the same for both sources
+// ---------------------------------------------------------------------------------------------------------------------
+
+loki.process "services" {
+	forward_to = [loki.write.loki.receiver]
+
+	// 1. JSON lines (our Spring Boot services, Elastic Common Schema): read the fields we need.
+	//    A line that is not JSON (MySQL, Kafka ...) simply passes this step unchanged.
+	stage.json {
+		expressions = {
+			timestamp      = "\"@timestamp\"",
+			json_level     = "log.level",
+			json_service   = "service.name",
+			json_env       = "service.environment",
+			correlation_id = "correlationId",
+			trace_id       = "traceId",
+		}
+	}
+
+	// 2. Use the time written in the line, not the time Alloy read it (matters when a file is read late).
+	stage.timestamp {
+		source = "timestamp"
+		format = "RFC3339Nano"
+	}
+
+	// 3. Plain-text lines: find a level word such as INFO, Warning or ERROR.
+	stage.regex {
+		expression = "(?i)\\b(?P<text_level>trace|debug|info|warn|warning|error|fatal)\\b"
+	}
+
+	// 4. level = the JSON level, otherwise the level word in capitals (WARNING becomes WARN), otherwise none.
+	stage.template {
+		source   = "level"
+		template = "{{ if .json_level }}{{ .json_level }}{{ else if .text_level }}{{ Replace (ToUpper .text_level) \"WARNING\" \"WARN\" -1 }}{{ end }}"
+	}
+
+	// 5. Labels. For JSON lines, the service name and environment written by the service win over the ones above.
+	stage.labels {
+		values = {
+			level        = "level",
+			service_name = "json_service",
+			environment  = "json_env",
+		}
+	}
+
+	// 6. Values that change often: searchable next to the line, but never labels. correlation_id and trace_id change
+	//    with every request; filename (added by loki.source.file) with every new log file.
+	stage.structured_metadata {
+		values = {
+			correlation_id = "correlation_id",
+			trace_id       = "trace_id",
+			filename       = "filename",
+		}
+	}
+
+	stage.label_drop {
+		values = ["filename"]
+	}
+}
+
+// Sends the lines to Loki (in batches; retried with back-off while Loki is down or restarting).
+loki.write "loki" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}

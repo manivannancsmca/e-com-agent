@@ -1,0 +1,209 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: api-gateway
+  config:
+    import: "optional:file:.env[.properties],optional:file:../.env[.properties]"
+  # The gateway is reactive: a request moves between threads. "auto" carries the trace id along, so the
+  # gateway's log lines show it too.
+  reactor:
+    context-propagation: auto
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD}
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-set-uri: ${USER_SERVICE_URL:http://localhost:8081}/api/v1/auth/.well-known/jwks.json
+          issuer-uri: http://ecom-user-service
+          audiences: ecom-api
+  cloud:
+    gateway:
+      server:
+        webflux:
+          # Timeouts for every route (BRD NFR-4): a service that does not answer gets the client a 504 instead of a
+          # request that hangs. The agent-chat route below waits longer (metadata), because the model is slow.
+          httpclient:
+            connect-timeout: 2000    # milliseconds
+            response-timeout: 30s
+          # Each route has exactly one rate limiter. Tokens refill at replenishRate per second up to burstCapacity.
+          routes:
+            # Login and registration: strict per-IP limit against password guessing.
+            - id: auth-public
+              uri: ${USER_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/api/v1/auth/login,/api/v1/auth/register
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: 1
+                    redis-rate-limiter.burstCapacity: 5
+                    key-resolver: "#{@clientIpKeyResolver}"
+            - id: user-service
+              uri: ${USER_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/api/v1/auth/**,/api/v1/users/**
+              filters: &standard-rate-limit
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: 20
+                    redis-rate-limiter.burstCapacity: 40
+                    key-resolver: "#{@userOrIpKeyResolver}"
+            - id: order-service
+              uri: ${ORDER_SERVICE_URL:http://localhost:8082}
+              predicates:
+                - Path=/api/v1/orders/**,/api/v1/refunds/**
+              filters: *standard-rate-limit
+            - id: inventory-service
+              uri: ${INVENTORY_SERVICE_URL:http://localhost:8083}
+              predicates:
+                - Path=/api/v1/inventory/**
+              filters: *standard-rate-limit
+            - id: policy-service
+              uri: ${POLICY_SERVICE_URL:http://localhost:8084}
+              predicates:
+                - Path=/api/v1/policies/**
+              filters: *standard-rate-limit
+            # AI assistant messages. A local model on a CPU can take minutes for one message, so this route waits
+            # longer than the others. The rate limit here is only a coarse ceiling against floods (60 at once, then
+            # one per second per user). Each customer's own limits (requests per minute and hour, daily and monthly
+            # requests, tokens and cost) are checked by the agent service before the model is called (agent.usage).
+            # (Listed before agent-service: the first matching route is used.)
+            - id: agent-chat
+              uri: ${AGENT_SERVICE_URL:http://localhost:8085}
+              predicates:
+                - Path=/api/v1/agent/chat
+              metadata:
+                response-timeout: 300000
+                connect-timeout: 2000
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: 1
+                    redis-rate-limiter.burstCapacity: 60
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@userOrIpKeyResolver}"
+            # Conversation history, replacement proposals, and confirming or cancelling a prepared action: quick calls.
+            - id: agent-service
+              uri: ${AGENT_SERVICE_URL:http://localhost:8085}
+              predicates:
+                - Path=/api/v1/agent/**
+              filters: *standard-rate-limit
+            # Customers' and supervisors' notification inboxes (Milestone 4).
+            - id: notification-service
+              uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8086}
+              predicates:
+                - Path=/api/v1/notifications/**
+              filters: *standard-rate-limit
+            # The services' OpenAPI documents, for the central Swagger UI (see "springdoc" below):
+            # /v3/api-docs/order-service on the gateway is /v3/api-docs on the Order service. The documents are public,
+            # like each service's own Swagger UI. The calls made from the UI ("Try it out") use the routes above, with
+            # the same token check, rate limits and blocked internal endpoints as any other client.
+            - id: user-service-api-docs
+              uri: ${USER_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/v3/api-docs/user-service
+              filters: &api-docs-filters
+                - SetPath=/v3/api-docs
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: 20
+                    redis-rate-limiter.burstCapacity: 40
+                    key-resolver: "#{@userOrIpKeyResolver}"
+            - id: order-service-api-docs
+              uri: ${ORDER_SERVICE_URL:http://localhost:8082}
+              predicates:
+                - Path=/v3/api-docs/order-service
+              filters: *api-docs-filters
+            - id: inventory-service-api-docs
+              uri: ${INVENTORY_SERVICE_URL:http://localhost:8083}
+              predicates:
+                - Path=/v3/api-docs/inventory-service
+              filters: *api-docs-filters
+            - id: policy-service-api-docs
+              uri: ${POLICY_SERVICE_URL:http://localhost:8084}
+              predicates:
+                - Path=/v3/api-docs/policy-service
+              filters: *api-docs-filters
+            - id: agent-service-api-docs
+              uri: ${AGENT_SERVICE_URL:http://localhost:8085}
+              predicates:
+                - Path=/v3/api-docs/agent-service
+              filters: *api-docs-filters
+            - id: notification-service-api-docs
+              uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8086}
+              predicates:
+                - Path=/v3/api-docs/notification-service
+              filters: *api-docs-filters
+
+# One Swagger UI for all services: http://localhost:8080/swagger-ui.html. Choose a service in "Select a definition" at
+# the top right. Each service's document names "/" as its server, so "Try it out" sends the call to the gateway.
+# For a protected endpoint: run POST /api/v1/auth/login (User Management), copy the accessToken, press Authorize and
+# paste it. The browser keeps the token when you switch services or reload the page (persist-authorization), until
+# it expires.
+# Production: switch the documentation off with SPRINGDOC_SWAGGERUI_ENABLED=false and SPRINGDOC_APIDOCS_ENABLED=false,
+# here and in every service.
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    urls:
+      - name: User Management
+        url: /v3/api-docs/user-service
+      - name: Order & Payment
+        url: /v3/api-docs/order-service
+      - name: Inventory & Catalog
+        url: /v3/api-docs/inventory-service
+      - name: Policy & Knowledge
+        url: /v3/api-docs/policy-service
+      - name: Agent Orchestrator
+        url: /v3/api-docs/agent-service
+      - name: Notification
+        url: /v3/api-docs/notification-service
+    urls-primary-name: User Management
+    persist-authorization: true
+
+management:
+  # The gateway is the public entry point, so its actuator endpoints are on a separate, internal port and never on
+  # 8080: http://localhost:8091/actuator/health, /actuator/prometheus, /actuator/gateway.
+  server:
+    port: ${GATEWAY_MANAGEMENT_PORT:8091}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  # Prometheus pulls the metrics: nothing is pushed over OTLP.
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  # Distributed tracing (BRD NFR-3). Every request gets a trace id: it is written in every log line and passed on
+  # to the next service in HTTP headers (W3C traceparent) and Kafka message headers. 1.0 traces every request;
+  # use a lower value (for example 0.1) under real load.
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    # Spans are sent to an OTLP collector (Grafana Tempo, Jaeger, an OpenTelemetry Collector) only when enabled.
+    # Tracing itself stays on (trace ids in the logs, propagation to other services); this switches only the export.
+    export:
+      otlp:
+        enabled: ${TRACING_EXPORT_ENABLED:false}
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+
+# Logging: the shared settings (readable console, JSON log file for Grafana Loki, service name and environment in
+# every line) come from platform-logging: ecom-logging-defaults.yml. The gateway has no @Service or @RestController
+# classes, so LoggingAspect has nothing to log here; CorrelationIdWebFilter logs one line per request.
+logging:
+  level:
+    com.ecom.gateway: INFO

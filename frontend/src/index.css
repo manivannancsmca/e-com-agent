@@ -1,0 +1,33 @@
+/* Tailwind CSS: style components with utility classes such as "rounded-lg bg-brand-600 px-4". */
+@import 'tailwindcss';
+
+/*
+ * The brand color of the app. Tailwind turns these lines into classes such as bg-brand-600,
+ * text-brand-700 or ring-brand-500/20.
+ * To give the whole app another main color, point them to another Tailwind color,
+ * for example var(--color-emerald-600) instead of var(--color-indigo-600).
+ */
+@theme {
+  --color-brand-50: var(--color-indigo-50);
+  --color-brand-100: var(--color-indigo-100);
+  --color-brand-200: var(--color-indigo-200);
+  --color-brand-300: var(--color-indigo-300);
+  --color-brand-400: var(--color-indigo-400);
+  --color-brand-500: var(--color-indigo-500);
+  --color-brand-600: var(--color-indigo-600);
+  --color-brand-700: var(--color-indigo-700);
+  --color-brand-800: var(--color-indigo-800);
+  --color-brand-900: var(--color-indigo-900);
+  --color-brand-950: var(--color-indigo-950);
+}
+
+/*
+ * Show the hand cursor on everything that can be clicked. Tailwind leaves the normal arrow on buttons
+ * and dropdowns. A disabled button keeps its own cursor (disabled:cursor-not-allowed in buttonStyles.js).
+ */
+@layer base {
+  button:not(:disabled),
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+}

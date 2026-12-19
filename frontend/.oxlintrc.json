@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["react", "oxc"],
+  "rules": {
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": ["warn", { "additionalHooks": "useApiData" }],
+    "react/jsx-key": "error",
+    "react/only-export-components": [
+      "warn",
+      { "allowConstantExport": true, "allowExportNames": ["useAuth", "useCart"] }
+    ],
+    "no-console": ["warn", { "allow": ["warn", "error"] }]
+  }
+}

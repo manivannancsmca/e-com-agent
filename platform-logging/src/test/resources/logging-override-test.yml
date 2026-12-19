@@ -1,0 +1,10 @@
+# Used by LoggingDefaultsTest in place of a service's application.yml.
+logging:
+  structured:
+    ecs:
+      service:
+        environment: staging
+ecom:
+  logging:
+    aspect:
+      slow-call-threshold: 30s
