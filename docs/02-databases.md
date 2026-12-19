@@ -534,7 +534,7 @@ A check constraint makes sure a notification has exactly one recipient: a custom
 
 | Key | Owner | Content | Lifetime |
 |---|---|---|---|
-| `agent:conversation:<customerId>:<sessionId>` | Agent | The last 20 messages of a conversation (customer and assistant texts only, no tool results), with the tokens and the time of each answer | 2 hours |
+| `agent:conversation:<customerId>:<sessionId>` | Agent | At most the last 20 messages of a conversation (past 20, the oldest are dropped down to 10 at once) (customer and assistant texts only, no tool results), with the tokens and the time of each answer | 2 hours |
 | `agent:pending-action:<customerId>:<actionId>` | Agent | A prepared refund, replacement choice or cancellation waiting for the customer's confirmation | 30 minutes |
 | `agent:pending-actions-of-chat:<customerId>:<sessionId>` | Agent | The ids of the actions prepared in one chat (a set), so the reply guard knows what still waits for Confirm there; an id whose action was confirmed, cancelled or expired points to nothing | as long as its longest-waiting action |
 | `request_rate_limiter.*` | Gateway | Token buckets of the rate limiter, per user or IP | a few seconds |

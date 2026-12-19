@@ -5,14 +5,18 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.ai.support.ToolCallbacks;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 
@@ -115,6 +119,19 @@ public class CustomerTools {
         this.escalations = escalations;
         this.confirmationTime = confirmationTime;
         this.clock = clock;
+    }
+
+    /**
+     * These tools for the model, sorted by name. Java lists a class's methods in a different order in every JVM, and
+     * the tool definitions are the very start of the model's prompt (before the system prompt). Unsorted, the prompt
+     * changed with every restart and differed between instances, so the model server could not reuse the prompt it
+     * had cached and read all of it again: about 4,000 tokens, more than a minute on a CPU
+     * (docs/11-model-serving-and-load-tests.md, "What makes an answer slow").
+     */
+    public List<ToolCallback> toolCallbacks() {
+        return Stream.of(ToolCallbacks.from(this))
+                .sorted(Comparator.comparing(tool -> tool.getToolDefinition().name()))
+                .toList();
     }
 
     /** The actions prepared during this message, waiting for the customer's confirmation. */

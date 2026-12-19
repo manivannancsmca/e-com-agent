@@ -115,12 +115,16 @@ twice as much as one without.
 
 **What this means**
 
-- **On this CPU, reading the prompt is the slow part.** The model reads about 60 new tokens per second and writes about
-  10. A first call reads about 2,000 new tokens, which takes about 30 seconds before the first word of the answer.
-- **A repeated prompt start can be reused (prefix caching).** The agent keeps the start of every call the same: system
-  prompt, then tools, then history. In the model-server test, Ollama reused 832 of 1,340 prompt tokens. Qwen3.5 mixes
-  attention with recurrent layers, which limits how much a server can reuse. vLLM reports reused tokens in
-  `usage.prompt_tokens_details.cached_tokens` when started with `--enable-prompt-tokens-details`.
+- **On this CPU, reading the prompt is the slow part.** The model reads about 50 to 60 new tokens per second and
+  writes about 6 to 10. A first call reads about 2,000 new tokens, which takes about 30 seconds before the first word
+  of the answer.
+- **A repeated prompt start can be reused (prefix caching).** Every call starts with the same text: with Ollama's
+  qwen3.5 template the tool definitions come first, then the system prompt, then the history. The tools are sorted by
+  name; until 2026-12-20 their order changed with every start of the agent, so the first message after a restart read
+  the whole prompt again (["What makes an answer slow"](#what-makes-an-answer-slow)). In the model-server test, Ollama
+  reused 832 of 1,340 prompt tokens. Qwen3.5 mixes attention with recurrent layers, which limits how much a server can
+  reuse. vLLM reports reused tokens in `usage.prompt_tokens_details.cached_tokens` when started with
+  `--enable-prompt-tokens-details`.
 - **On a GPU, reading is fast** (thousands of tokens per second), so the number of answers at the same time matters
   more. Fewer tokens still means more customers per GPU, and less GPU memory per conversation.
 
@@ -196,6 +200,51 @@ compiled into `agent-service/target/classes` while it ran. Both changes were und
   no model call was saved. How often the model guesses varies a lot between runs (9 of 9 one hour, 2 of 9 the next).
   When the guess is right, it is because the evaluation's SKUs are easy to guess (the only book is `SKU-BK-001`); real
   SKUs would make more guesses fail.
+
+## What makes an answer slow
+
+Measured in Ollama's log (`docker logs ecom-agent-ollama-1`: a `prompt eval time` and an `eval time` line for every
+model call), 2026-12-17, `qwen3.5:4b` on this machine's CPU (Intel i5-12500, 6 threads, Ollama 0.40.22 in Docker):
+
+| Step | Speed |
+|---|---|
+| Reading the prompt | about 50 tokens per second |
+| Writing the answer | about 6 to 7.5 tokens per second |
+| Loading the model | 31.7 s |
+
+Ollama keeps the prompts it has read (several, up to 8 GB) and reads only what follows the part a new prompt shares
+with one of them. Because Qwen3.5 has recurrent layers, it can only go back to points it saved: 4 and 1,024 tokens
+before the end of each earlier prompt. A call whose start is cached reads 50 to 400 new tokens (2 to 10 s); a call
+that misses reads all of it, 3,000 to 4,100 tokens (60 to 80 s).
+
+**The reported message** (2026-12-17 15:16, "what is my recent order status?", 126 s in all):
+
+| Model call | Prompt | Read | Time |
+|---|---|---|---|
+| 1: answered from memory | 4,099 tokens | 4,099 (nothing cached matched) | 80 s |
+| 2: asked again (`guard.OrderFacts`), called `listMyOrders` | 4,168 | 1,093 | 24 s |
+| 3: the answer | 4,338 | 174 | 11 s |
+
+The two messages before it in the same chat read only 134 and 57 new tokens. Call 1 shared just its first 32 tokens
+with them: the agent had been restarted in between, and the restart had changed the order of the tools.
+
+**What made calls miss the cache, and what was changed (2026-12-20):**
+
+| Cause | Cost per message it hits | Change |
+|---|---|---|
+| The tool definitions are the start of the prompt, and Java lists the tool methods in a different order in every JVM (five starts gave five orders) | the whole prompt after every restart, and between instances: 60 to 80 s | Sorted by name (`CustomerTools.toolCallbacks()`) |
+| Ollama unloaded the model after 30 minutes without a message | 31.7 s to load it and the whole prompt: about 90 s (twice that day) | `keep-alive: 24h` (`AGENT_OLLAMA_KEEP_ALIVE`); about 4 GB of memory plus the prompt cache while loaded |
+| Past 20 messages, the memory dropped the oldest message on every turn, so the history started differently every time | the whole history again: 20 to 40 s | Dropped down to 10 at once (`ConversationMemory`); the start then stays the same for the next 5 messages |
+
+**Still slow, not changed:**
+
+- **The first message of a new conversation** reads about 1,000 tokens more (about 20 s): the nearest saved point is
+  about 1,000 tokens before the end of the tools and the system prompt.
+- **Asking again** when the model gave a status from memory (`guard.OrderFacts`) costs one more call that reads about
+  1,100 tokens (about 25 s): the note changes the customer's message, so Ollama goes back 1,024 tokens. Only when the
+  model skipped the tool.
+- **Writing**: 100 tokens of answer take about 15 s. Only faster hardware helps (a GPU server, above).
+- After Ollama itself restarts, the first message loads the model and reads the whole prompt again.
 
 ## Load tests
 

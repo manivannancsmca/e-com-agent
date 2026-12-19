@@ -14,7 +14,7 @@ Main classes (package `com.ecom.agent`):
 | `chat.AgentChatService` | One chat message from start to finish (the diagram below) |
 | `chat.ChatStreamService` | The server-sent-events variant: runs the same chat and sends progress events |
 | `tools.CustomerTools` | The 13 tools, created per message for one customer and bound to the customer's token |
-| `memory.ConversationMemory` | The last 20 messages per customer and session in Redis (2 hours), with the tokens and the time of each answer |
+| `memory.ConversationMemory` | At most the last 20 messages per customer and session in Redis (2 hours), with the tokens and the time of each answer; past 20, the oldest are dropped down to 10 at once |
 | `action.PendingActionStore`, `action.ActionController` | Prepared actions and the customer's confirm or cancel |
 | `guard.PromptInjectionDetector`, `guard.ReplyGuard` | Checks of untrusted text and of the answer |
 | `guard.OrderFacts` | Finds an answer that gives an order status no tool read in this message (copied from the memory): the model is asked again, then the answer is replaced |
@@ -362,7 +362,10 @@ search results carry the same notice.
 
 ## Memory
 
-* Redis key `agent:conversation:<customerId>:<sessionId>`, the last 20 messages, 2 hours.
+* Redis key `agent:conversation:<customerId>:<sessionId>`, at most the last 20 messages, 2 hours. Past 20 messages
+  the oldest are dropped down to 10 in one go, not one per message, so the start of the conversation stays the same
+  for several messages and the model server can reuse its cached prompt (docs/11-model-serving-and-load-tests.md,
+  "What makes an answer slow").
 * Only the customer's words and the assistant's answers are stored, never tool results. A follow-up question ("and
   when will it arrive?") therefore reads the order again through the services, with the ownership checks (BRD
   FR-1.4).

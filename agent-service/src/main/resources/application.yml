@@ -70,8 +70,11 @@ spring:
         num-predict: 700
         # "Thinking" models (qwen3.5) are much slower on a CPU when they think first. Tool use works without it.
         think: false
-        # Keep the model loaded between messages (loading it takes several seconds).
-        keep-alive: 30m
+        # Keep the model loaded between messages. After it is unloaded, the next message waits about 30 s for the model
+        # to load and about 60 s more to read the whole prompt again (its cached prompts are gone): 30m made the first
+        # message after a quiet half hour take two minutes on a CPU. It uses about 4 GB of memory, plus its prompt
+        # cache, while it stays loaded.
+        keep-alive: ${AGENT_OLLAMA_KEEP_ALIVE:24h}
     # Used only with AGENT_CHAT_PROVIDER=openai: a model server with the OpenAI chat API, for example vLLM on a GPU
     # server (docker-compose.yml, profile "gpu"). Its "thinking" is switched off on the server (vLLM's
     # --default-chat-template-kwargs), as think: false does for Ollama above.
@@ -142,6 +145,8 @@ agent:
   memory:
     # Conversations are short-term memory only. Orders and refunds are always read again from their services.
     ttl: 2h
+    # At most this many messages. Past it, the oldest are dropped down to half of it at once, so the start of the
+    # conversation stays the same for several messages and the model server can reuse its cached prompt.
     max-messages: 20
   actions:
     # How long a prepared action (refund request, replacement choice, cancellation) waits for the customer's

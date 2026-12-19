@@ -275,7 +275,7 @@ public class AgentChatService {
             return chatClient.prompt()
                     .messages(history)
                     .user(message)
-                    .tools(tools)
+                    .tools(tools.toolCallbacks().toArray())
                     .advisors(advisors -> advisors.param(ModelUsageAdvisor.METER, meter))
                     .call()
                     .chatResponse();

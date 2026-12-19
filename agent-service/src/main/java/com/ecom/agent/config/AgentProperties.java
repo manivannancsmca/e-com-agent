@@ -24,7 +24,8 @@ public record AgentProperties(@Valid @NotNull Prompt prompt, @Valid @NotNull Mem
 
     /**
      * @param ttl         a conversation is forgotten this long after its last message
-     * @param maxMessages how many recent messages (customer + assistant) are kept and sent to the model
+     * @param maxMessages at most this many recent messages (customer + assistant) are kept and sent to the model;
+     *                    past it, the oldest are dropped down to half of it at once ({@code ConversationMemory})
      */
     public record Memory(@NotNull Duration ttl, @Min(2) @Max(100) int maxMessages) {
     }

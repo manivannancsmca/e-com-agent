@@ -13,6 +13,12 @@ import tools.jackson.databind.json.JsonMapper;
  * Short-term conversation memory in Redis (BRD FR-1.3): one Redis list per conversation, one JSON entry per
  * message, trimmed to the most recent messages and forgotten after a period without messages.
  *
+ * <p>A conversation keeps at most {@code agent.memory.max-messages} messages. When it grows past that, the oldest
+ * messages are dropped in one go, down to half of it, not one by one. So the start of the conversation stays the same
+ * for several messages, and the model server can reuse the prompt it has cached up to the newest message: dropping
+ * the oldest message on every turn changed the start of the history every time, and the model read the whole
+ * history again, 20 to 40 seconds on a CPU (docs/11-model-serving-and-load-tests.md, "What makes an answer slow").
+ *
  * <p>Two safety rules:
  * <ul>
  *   <li>The key contains the customer id from the token, so a customer who guesses another customer's session
@@ -56,9 +62,17 @@ public class ConversationMemory {
         String key = key(customerId, sessionId);
         List<String> entries = messages.stream().map(json::writeValueAsString).toList();
         redis.opsForList().rightPushAll(key, entries);
-        // Keep only the most recent messages: the model's context window is small.
-        redis.opsForList().trim(key, -settings.maxMessages(), -1);
+        // Keep only the most recent messages (the model's context window is small), dropping the oldest in one go.
+        Long size = redis.opsForList().size(key);
+        if (size != null && size > settings.maxMessages()) {
+            redis.opsForList().trim(key, -keptAfterTrimming(), -1);
+        }
         redis.expire(key, settings.ttl());
+    }
+
+    /** How many of the most recent messages are kept when a conversation grows past the limit: half of it. */
+    private int keptAfterTrimming() {
+        return Math.max(1, settings.maxMessages() / 2);
     }
 
     public void clear(long customerId, String sessionId) {

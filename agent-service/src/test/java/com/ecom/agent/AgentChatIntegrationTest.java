@@ -29,12 +29,14 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.retry.TransientAiException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -1082,15 +1084,48 @@ class AgentChatIntegrationTest {
         assertThat(model.prompts()).isEmpty();
     }
 
+    /**
+     * Past max-messages (20), the oldest messages are dropped down to half of it in one go, so the start of the
+     * conversation then stays the same for several messages and the model server can reuse its cached prompt.
+     */
     @Test
-    void memoryKeepsOnlyTheMostRecentMessages() {
+    void memoryDropsItsOldestMessagesInOneGo() {
         String session = session();
-        for (int i = 0; i < 25; i++) {
+        for (int i = 0; i < 20; i++) {
+            memory.append(101, session, List.of(StoredMessage.user("message " + i, Instant.now())));
+        }
+        assertThat(memory.load(101, session)).hasSize(20).first()
+                .extracting(StoredMessage::text).isEqualTo("message 0");
+
+        memory.append(101, session, List.of(StoredMessage.user("message 20", Instant.now())));
+        assertThat(memory.load(101, session)).extracting(StoredMessage::text)
+                .containsExactlyElementsOf(IntStream.rangeClosed(11, 20).mapToObj(i -> "message " + i).toList());
+
+        for (int i = 21; i < 25; i++) {
             memory.append(101, session, List.of(StoredMessage.user("message " + i, Instant.now())));
         }
         List<StoredMessage> kept = memory.load(101, session);
-        assertThat(kept).hasSize(20);
-        assertThat(kept.get(0).text()).isEqualTo("message 5");
+        assertThat(kept).hasSize(14);
+        assertThat(kept.get(0).text()).as("the same start as before").isEqualTo("message 11");
+    }
+
+    /**
+     * The tool definitions are the start of the model's prompt, and Java lists the tool methods in a different order in
+     * every JVM. Sorted, every instance and every restart sends the same prompt start, which the model server can
+     * reuse from its cache instead of reading about 4,000 tokens again.
+     */
+    @Test
+    void theModelGetsTheToolsSortedByName() throws Exception {
+        model.thenAnswer("Hello! How can I help you?");
+
+        chat(customer(101), session(), "Hello").andExpect(status().isOk());
+
+        ToolCallingChatOptions options = (ToolCallingChatOptions) model.prompts().get(0).getOptions();
+        assertThat(options.getToolCallbacks())
+                .extracting(tool -> tool.getToolDefinition().name())
+                .hasSize(13)
+                .contains("listMyOrders", "getOrderDetails", "searchProducts")
+                .isSorted();
     }
 
     // ---- helpers ----
