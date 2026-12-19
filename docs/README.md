@@ -5,6 +5,8 @@ The documentation package of the Autonomous E-Commerce Operations Agent. Start w
 
 Diagrams are written in Mermaid, so they live next to the text and change with it. GitHub, GitLab and IntelliJ show
 them as pictures; in VS Code install a Mermaid preview extension (for example "Markdown Preview Mermaid Support").
+The one exception is the hand-drawn [AI chat API flow](diagrams/README.md): a draw.io file, with a picture of every
+page.
 
 ## Contents
 
@@ -24,6 +26,7 @@ them as pictures; in VS Code install a Mermaid preview extension (for example "M
 | 11 | [Model serving and load tests](11-model-serving-and-load-tests.md) | Ollama or a GPU server (vLLM), the tokens of one message and where to save them, k6 load tests, results on this machine, sizing a GPU server |
 | 12 | [Qdrant](12-qdrant.md) | A second vector database next to pgvector, to learn from: connect, store, search, compare |
 | 13 | [Product-catalog MCP server](13-mcp-server.md) | The Inventory service's MCP server: tools, resources, prompts, connecting a client, how the agent uses it, security |
+| | [AI chat API flow diagrams](diagrams/README.md) | Hand-drawn draw.io diagrams: the whole chat from message to answer, one page per tool, the Confirm button |
 | | [Centralized logging](../monitoring/README.md) | Grafana Loki, Alloy and Grafana: start and stop, getting logs from local and Docker services, the dashboard, LogQL, the LoggingAspect, retention, troubleshooting, security, limits |
 | | [Milestone reports](milestones/) | What each milestone built, how it was verified, known gaps |
 | | [Frontend README](../frontend/README.md) | The web app: structure, conventions, recipes for junior developers |
