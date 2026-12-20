@@ -1,0 +1,39 @@
+# KEDA scales the ingestion worker on the lag of its Kafka consumer group: 0 pods when no document waits, 1 as soon
+# as one does, 2 when more than 2 wait.
+#
+# Why at most 2 (the requirement's example said 5):
+# - policy.document.uploaded has 3 partitions (platform-events Topics.PARTITIONS); a consumer group never uses more
+#   pods than partitions, so more than 3 would sit idle.
+# - Every document is embedded by the ONE Ollama pod, which on a CPU answers one request at a time and also serves the
+#   assistant's chat model. More workers do not index faster, they only make customers wait longer. This number is
+#   the back-pressure: raise it only together with the embedding capacity (a GPU, or a separate embedding server).
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: policy-ingestion-worker
+spec:
+  scaleTargetRef:
+    name: policy-ingestion-worker
+  pollingInterval: 15              # seconds between two looks at the lag
+  cooldownPeriod: 300              # 5 minutes without lag before going back to 0 (a JVM takes ~30 s to start)
+  minReplicaCount: 0
+  maxReplicaCount: 2
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 120
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka.ecom-data.svc.cluster.local:9092
+        consumerGroup: policy-ingestion-worker
+        topic: policy.document.uploaded
+        # Target: 2 waiting documents per pod. A document takes 10-60 s to embed on a CPU.
+        lagThreshold: "2"
+        # Leave 0 pods only while nothing at all waits.
+        activationLagThreshold: "0"
+        # The same as the consumer (spring.kafka.consumer.auto-offset-reset: earliest): a new group reads from the
+        # start, so documents uploaded before the first worker ran are still indexed.
+        offsetResetPolicy: earliest
+        allowIdleConsumers: "false"

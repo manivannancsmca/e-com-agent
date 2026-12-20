@@ -1,0 +1,26 @@
+# The Spring AI settings of agent-service (the "spring-ai-service" of the requirements: ChatClient, tool calling, MCP
+# client, guardrails, token budgets). The defaults and the explanation of each value are in
+# agent-service/src/main/resources/application.yml; only what differs per environment is set here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-service-config
+data:
+  # The model server: ollama (Ollama in namespace ecom-ai, on the CPU) or openai (a server with the OpenAI chat API,
+  # such as vLLM on a GPU; then set AGENT_OPENAI_BASE_URL below and AGENT_OPENAI_API_KEY in .env).
+  AGENT_CHAT_PROVIDER: ollama
+  # The chat model. Must be in infrastructure/ollama/configmap.yaml MODELS_TO_PULL, and must have passed the
+  # conversation evaluation (AgentConversationEvaluationTest): models differ in tool calling and languages.
+  AGENT_CHAT_MODEL: "qwen3.5:4b"
+  # AGENT_OPENAI_BASE_URL: http://vllm.ecom-ai.svc.cluster.local:8000/v1
+
+  # Flow control per pod (docs/05-agent-workflow.md, "When the assistant is busy"). Ollama receives at most
+  # replicas x AGENT_MODEL_MAX_CONCURRENT requests at the same time: with the HPA's 2 replicas, 2. Keep this product
+  # at or below what the model server can answer (Ollama on a CPU: 1-2; vLLM: measure with the load test).
+  AGENT_MODEL_MAX_CONCURRENT: "1"
+  AGENT_MODEL_MAX_WAITING: "3"
+  AGENT_MODEL_MAX_WAIT: 90s
+  AGENT_OLLAMA_KEEP_ALIVE: 24h
+  # A chat answer can take minutes on a CPU: on a rolling update the old pod finishes the answers it is writing
+  # (graceful shutdown) for up to this long. terminationGracePeriodSeconds in deployment.yaml is longer.
+  SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE: 120s

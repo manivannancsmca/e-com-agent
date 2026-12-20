@@ -1,0 +1,18 @@
+# PHASE 6 (not deployed yet): the asynchronous RAG ingestion worker. This is the "rag-ingestion-service" of the
+# requirements, renamed: it is NOT a new code base but a second deployment of policy-service (same image), started
+# with the profile "ingestion-worker". policy_db belongs to policy-service; a separate service writing into it would
+# break database-per-service. Design and event contract: docs/14-kubernetes-ai-deployment.md, "Phase 6".
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: policy-ingestion-worker-config
+data:
+  # Turns on the Kafka listener for policy.document.uploaded, and nothing a customer can call.
+  SPRING_PROFILES_ACTIVE: ingestion-worker
+  # One document at a time per pod: embedding is limited by Ollama, not by this pod. More documents in parallel
+  # only queue inside Ollama (OLLAMA_NUM_PARALLEL=1) and slow the assistant's chat model down.
+  SPRING_KAFKA_LISTENER_CONCURRENCY: "1"
+  SPRING_KAFKA_CONSUMER_MAX_POLL_RECORDS: "1"
+  # A large document (500 chunks) can take minutes to embed on a CPU. Kafka removes a consumer from its group when it
+  # does not poll again within this time, and gives its document to another pod: keep it above the slowest document.
+  SPRING_KAFKA_CONSUMER_PROPERTIES_MAX_POLL_INTERVAL_MS: "900000"

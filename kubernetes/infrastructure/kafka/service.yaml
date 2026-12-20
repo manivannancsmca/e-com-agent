@@ -1,0 +1,15 @@
+# Inside the cluster: kafka.ecom-data.svc.cluster.local:9092 (the controller port is used only inside the pod).
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  labels:
+    app: kafka
+spec:
+  type: ClusterIP
+  selector:
+    app: kafka
+  ports:
+    - name: kafka
+      port: 9092
+      targetPort: kafka

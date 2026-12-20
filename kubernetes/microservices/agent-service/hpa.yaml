@@ -1,0 +1,46 @@
+# Autoscaling of agent-service on CPU, between 1 and 2 pods.
+#
+# Why only CPU, and why at most 2:
+# - The real limit of the assistant is the model server, not this service. A pod spends most of a chat message
+#   waiting for Ollama, using almost no CPU. More pods send more requests to the same Ollama (replicas x
+#   AGENT_MODEL_MAX_CONCURRENT), which on a CPU answers one at a time: they would only wait longer, or get "busy".
+#   So maxReplicas is set from the model server's capacity, not from the traffic.
+# - Memory is not a scaling signal for a JVM: the heap grows and is not given back, so a memory target would add pods
+#   and never remove them.
+# - CPU still rises with many short requests (history, confirmations, proposals) and with the guards and JSON work
+#   around each model call; a second pod also keeps the service up during a node or pod restart.
+# With a GPU model server (vLLM), raise maxReplicas and AGENT_MODEL_MAX_CONCURRENT together, so that
+# maxReplicas x AGENT_MODEL_MAX_CONCURRENT stays at or below the server's --max-num-seqs. A better signal then is the
+# flow-control queue (agent_model_requests_waiting) with KEDA's Prometheus scaler: docs/14-kubernetes-ai-deployment.md.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: agent-service
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: agent-service
+  minReplicas: 1
+  maxReplicas: 2
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70     # of the CPU request (500m)
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 120
+    scaleDown:
+      # Wait 5 minutes of low CPU before removing a pod, so it does not come and go with every burst.
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 120

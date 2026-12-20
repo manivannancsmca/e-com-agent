@@ -1,0 +1,129 @@
+# PHASE 6 (not deployed yet, see configmap.yaml): reads policy.document.uploaded, parses, chunks and embeds the
+# document, stores chunks and vectors in PostgreSQL (and Qdrant through the existing sync), and sets the document's
+# processing status. Scaled by KEDA from 0 to 2 pods on the consumer-group lag (scaledobject.yaml).
+#
+# No Service: nothing calls this pod. Prometheus finds it through the annotations below, and the probes use its
+# actuator port.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: policy-ingestion-worker
+  labels:
+    app: policy-ingestion-worker
+spec:
+  # No "replicas" field: KEDA owns the number of pods (0 when there is nothing to do).
+  selector:
+    matchLabels:
+      app: policy-ingestion-worker
+  template:
+    metadata:
+      labels:
+        app: policy-ingestion-worker
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /actuator/prometheus
+        prometheus.io/port: "8084"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # When KEDA scales down, the pod finishes the document it is working on. If it is stopped anyway, the offset
+      # was not committed and the document is processed again by the next pod (the worker must be idempotent).
+      terminationGracePeriodSeconds: 120
+      initContainers:
+        # Waits until Ollama has the embedding model (see policy-service deployment.yaml).
+        - name: wait-for-model
+          image: curlimages/curl:8.24.0
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              deadline=$(( $(date +%s) + WAIT_MAX_SECONDS ))
+              until curl -sf -o /dev/null "${OLLAMA_BASE_URL}/api/show" -d "{\"model\": \"${EMBEDDING_MODEL}\"}"; do
+                if [ "$(date +%s)" -ge "${deadline}" ]; then
+                  echo "Model ${EMBEDDING_MODEL} not available after ${WAIT_MAX_SECONDS} s: starting anyway."
+                  exit 0
+                fi
+                echo "Waiting for model ${EMBEDDING_MODEL} at ${OLLAMA_BASE_URL} ..."
+                sleep 10
+              done
+          env:
+            - name: WAIT_MAX_SECONDS
+              value: "900"
+            - name: OLLAMA_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: ai-endpoints
+                  key: OLLAMA_BASE_URL
+            - name: EMBEDDING_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: policy-service-config
+                  key: SPRING_AI_OLLAMA_EMBEDDING_MODEL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: policy-ingestion-worker
+          # The same image as policy-service: the worker is a mode of policy-service, not another application.
+          image: ecom/policy-service:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8084
+          envFrom:
+            - configMapRef:
+                name: platform-config
+            - configMapRef:
+                name: ai-endpoints
+            - configMapRef:
+                name: policy-service-config
+            - configMapRef:
+                name: policy-ingestion-worker-config
+            # The same database user as policy-service: it is the same service.
+            - secretRef:
+                name: policy-service-secrets
+          resources:
+            requests:
+              cpu: 200m
+              memory: 640Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+      volumes:
+        - name: tmp
+          emptyDir: {}

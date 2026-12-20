@@ -1,0 +1,12 @@
+# PHASE 6, NOT INCLUDED IN THE OVERLAYS YET: the policy-service code has no "ingestion-worker" profile and no topic
+# policy.document.uploaded today (policy upload is still synchronous). Deploying this now would start pods that
+# consume nothing, and KEDA would report the missing topic. Enable it in overlays/local-cluster-*/microservices
+# once phase 6 is merged (docs/14-kubernetes-ai-deployment.md).
+# Needs KEDA (infrastructure/keda), microservices/common, policy-service-config and policy-service-secrets.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ecom
+resources:
+  - configmap.yaml
+  - deployment.yaml
+  - scaledobject.yaml

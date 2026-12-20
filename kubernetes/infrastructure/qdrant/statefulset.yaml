@@ -1,0 +1,109 @@
+# Qdrant: the vector database. One node, with its data on a PersistentVolumeClaim, so the vectors survive restarts.
+#
+# In this project Qdrant holds a COPY of the policy vectors; the master copy (documents, chunks, metadata, versions)
+# is PostgreSQL policy_db, and the vectors can always be made again from it (docs/12-qdrant.md). Never keep business
+# documents only in Qdrant.
+#
+# Not autoscaled: more replicas of this StatefulSet would be separate, EMPTY Qdrant servers, not a cluster. A real
+# Qdrant cluster needs its distributed mode (cluster.enabled, peers, shard replication) or managed Qdrant: see
+# docs/14-kubernetes-ai-deployment.md.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: qdrant
+  labels:
+    app: qdrant
+spec:
+  serviceName: qdrant
+  replicas: 1
+  selector:
+    matchLabels:
+      app: qdrant
+  template:
+    metadata:
+      labels:
+        app: qdrant
+      # Prometheus reads /metrics with its own job (infrastructure/prometheus/configmap.yaml), because /metrics needs
+      # an API key: it uses the read-only key.
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: qdrant
+          # The same version as docker-compose.yml and the Java client (pom.xml qdrant-client.version, same 1.x).
+          # "-unprivileged": the same image, running as a normal user instead of root.
+          image: qdrant/qdrant:v1.20.4-unprivileged
+          ports:
+            - name: http          # REST API and dashboard
+              containerPort: 6333
+            - name: grpc          # used by policy-service (Java client)
+              containerPort: 6334
+          env:
+            # Every setting of Qdrant's config.yaml can be given as QDRANT__<SECTION>__<NAME>.
+            # Read-write key: policy-service. Created from .env by kubernetes/scripts/deploy.ps1, never committed.
+            - name: QDRANT__SERVICE__API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: qdrant-secrets
+                  key: QDRANT__SERVICE__API_KEY
+            # Read-only key: Prometheus (metrics) and anyone who only searches.
+            - name: QDRANT__SERVICE__READ_ONLY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: qdrant-secrets
+                  key: QDRANT__SERVICE__READ_ONLY_API_KEY
+            - name: QDRANT__TELEMETRY_DISABLED
+              value: "true"
+            - name: QDRANT__STORAGE__STORAGE_PATH
+              value: /qdrant/storage
+            # Snapshots (backups) on the persistent volume too, so a snapshot survives a restart until it is copied
+            # off the cluster (kubernetes/README.md, "Back up and restore Qdrant").
+            - name: QDRANT__STORAGE__SNAPSHOTS_PATH
+              value: /qdrant/snapshots
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /qdrant/storage
+              subPath: storage
+            - name: data
+              mountPath: /qdrant/snapshots
+              subPath: snapshots
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          # /readyz, /livez and /healthz need no API key.
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60      # loading large collections from disk can take a while
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi

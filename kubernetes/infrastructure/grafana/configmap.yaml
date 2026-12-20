@@ -1,0 +1,47 @@
+# Grafana's data sources and dashboard folder, created at every start (provisioning), so nothing is clicked by hand.
+#
+# Two Prometheus data sources: the dashboards have a "Cluster" drop-down to switch between them. Grafana runs in
+# cluster 1 only; it reads cluster 2's Prometheus through cluster 2's node on Docker's "kind" network.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasources
+  labels:
+    app: grafana
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus ecom-1
+        uid: prometheus-ecom-1
+        type: prometheus
+        access: proxy
+        url: http://prometheus.monitoring.svc.cluster.local:9090
+        isDefault: true
+        editable: false
+      - name: Prometheus ecom-2
+        uid: prometheus-ecom-2
+        type: prometheus
+        access: proxy
+        url: http://ecom-2-control-plane:30090
+        editable: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-provider
+  labels:
+    app: grafana
+data:
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: ecom-ai
+        folder: AI platform
+        type: file
+        # The dashboards come from Git (dashboards/*.json). Change them there; changes saved in the UI are refused.
+        allowUiUpdates: false
+        disableDeletion: true
+        updateIntervalSeconds: 30
+        options:
+          path: /etc/grafana/dashboards

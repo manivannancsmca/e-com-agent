@@ -1,0 +1,75 @@
+# MySQL 8.4: user_db, order_db, inventory_db, agent_db, notification_db, one schema and one user per service, created
+# on the first start by docker/mysql/init/01-create-databases.sh (the same script as docker-compose.yml; deploy.ps1
+# puts it in the ConfigMap mysql-init). Passwords: Secret mysql-secrets, made from .env by deploy.ps1.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mysql
+  labels:
+    app: mysql
+spec:
+  serviceName: mysql
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mysql
+  template:
+    metadata:
+      labels:
+        app: mysql
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: mysql
+          image: mysql:8.4
+          args: ["--default-time-zone=+00:00"]
+          ports:
+            - name: mysql
+              containerPort: 3306
+          envFrom:
+            # MYSQL_ROOT_PASSWORD and the five *_DB_PASSWORD values read by the init script.
+            - secretRef:
+                name: mysql-secrets
+          env:
+            - name: TZ
+              value: UTC
+          resources:
+            requests:
+              cpu: 250m
+              memory: 768Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+          startupProbe:
+            exec:
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\" --silent"]
+            periodSeconds: 5
+            failureThreshold: 60     # the first start creates the databases
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\" --silent"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\" --silent"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+      volumes:
+        - name: init
+          configMap:
+            name: mysql-init
+            defaultMode: 0555
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi

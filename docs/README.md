@@ -26,6 +26,8 @@ page.
 | 11 | [Model serving and load tests](11-model-serving-and-load-tests.md) | Ollama or a GPU server (vLLM), the tokens of one message and where to save them, k6 load tests, results on this machine, sizing a GPU server |
 | 12 | [Qdrant](12-qdrant.md) | A second vector database next to pgvector, to learn from: connect, store, search, compare |
 | 13 | [Product-catalog MCP server](13-mcp-server.md) | The Inventory service's MCP server: tools, resources, prompts, connecting a client, how the agent uses it, security |
+| 14 | [Kubernetes deployment of the AI platform](14-kubernetes-ai-deployment.md) | Corrections to the Kubernetes/AI requirement, architecture, Ollama and Qdrant decisions, two clusters, HPA and KEDA, sizing, security, monitoring, changing a model, asynchronous ingestion design (Phase 6), AWS migration |
+| | [Kubernetes (Kind) README](../kubernetes/README.md) | Create the clusters, build and deploy with PowerShell, test Ollama, Qdrant, RAG, chat, KEDA and HPA, backup and restore, troubleshooting |
 | | [AI chat API flow diagrams](diagrams/README.md) | Hand-drawn draw.io diagrams: the whole chat from message to answer, one page per tool, the Confirm button |
 | | [Centralized logging](../monitoring/README.md) | Grafana Loki, Alloy and Grafana: start and stop, getting logs from local and Docker services, the dashboard, LogQL, the LoggingAspect, retention, troubleshooting, security, limits |
 | | [Milestone reports](milestones/) | What each milestone built, how it was verified, known gaps |

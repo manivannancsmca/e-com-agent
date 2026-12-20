@@ -1,0 +1,43 @@
+# Settings shared by the microservices, read as environment variables (envFrom). Spring Boot uses them in place of
+# the localhost defaults of each application.yml, for example ${MYSQL_HOST:localhost}. Secrets are NOT here: each
+# service has its own Secret <service>-secrets with only the values it needs (made from .env by deploy.ps1).
+#
+# After changing a value: apply, then kubectl rollout restart deployment -n ecom (pods read it only at start).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-config
+data:
+  # Data stores (namespace ecom-data)
+  MYSQL_HOST: mysql.ecom-data.svc.cluster.local
+  MYSQL_PORT: "3306"
+  POSTGRES_HOST: postgres.ecom-data.svc.cluster.local
+  POSTGRES_PORT: "5432"
+  REDIS_HOST: redis.ecom-data.svc.cluster.local
+  REDIS_PORT: "6379"
+  KAFKA_BOOTSTRAP_SERVERS: kafka.ecom-data.svc.cluster.local:9092
+  # The services (namespace ecom)
+  USER_SERVICE_URL: http://user-service.ecom.svc.cluster.local:8081
+  ORDER_SERVICE_URL: http://order-service.ecom.svc.cluster.local:8082
+  INVENTORY_SERVICE_URL: http://inventory-service.ecom.svc.cluster.local:8083
+  POLICY_SERVICE_URL: http://policy-service.ecom.svc.cluster.local:8084
+  AGENT_SERVICE_URL: http://agent-service.ecom.svc.cluster.local:8085
+  NOTIFICATION_SERVICE_URL: http://notification-service.ecom.svc.cluster.local:8086
+  # The "environment" label of every log line (platform-logging). The overlays set the cluster's name.
+  APP_ENVIRONMENT: kind
+  # The pods run as user 10001, which has no home folder in the image: Java and libraries such as PDFBox (font cache)
+  # write to the home folder, so it points at the writable /tmp volume.
+  HOME: /tmp
+---
+# Where the AI infrastructure is (namespace ecom-ai). Model NAMES are in each service's own ConfigMap
+# (agent-service: chat model, policy-service: embedding model), so a service only knows the models it uses.
+# Cluster 2 points these at cluster 1's shared Ollama and Qdrant (overlays/local-cluster-2/microservices).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-endpoints
+data:
+  OLLAMA_BASE_URL: http://ollama.ecom-ai.svc.cluster.local:11434
+  QDRANT_HOST: qdrant.ecom-ai.svc.cluster.local
+  QDRANT_GRPC_PORT: "6334"
+  QDRANT_USE_TLS: "false"

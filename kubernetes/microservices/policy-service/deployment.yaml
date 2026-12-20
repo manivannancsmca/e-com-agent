@@ -1,0 +1,133 @@
+# policy-service: policy upload (parse, chunk, embed), versions, and RAG retrieval with source references
+# (pgvector + full text in PostgreSQL), plus the copy of the vectors in Qdrant.
+# One replica: its scheduled Qdrant sync is meant to run once, and its load follows the assistant's, which the model
+# server limits (agent-service hpa.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: policy-service
+  labels:
+    app: policy-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: policy-service
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: policy-service
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /actuator/prometheus
+        prometheus.io/port: "8084"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Waits until Ollama has the embedding model, at most WAIT_MAX_SECONDS: the service starts anyway after that,
+        # because keyword search and every other endpoint work without Ollama (agent-service deployment.yaml).
+        - name: wait-for-model
+          image: curlimages/curl:8.24.0
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              deadline=$(( $(date +%s) + WAIT_MAX_SECONDS ))
+              until curl -sf -o /dev/null "${OLLAMA_BASE_URL}/api/show" -d "{\"model\": \"${EMBEDDING_MODEL}\"}"; do
+                if [ "$(date +%s)" -ge "${deadline}" ]; then
+                  echo "Model ${EMBEDDING_MODEL} not available at ${OLLAMA_BASE_URL} after ${WAIT_MAX_SECONDS} s: starting anyway."
+                  exit 0
+                fi
+                echo "Waiting for model ${EMBEDDING_MODEL} at ${OLLAMA_BASE_URL} ..."
+                sleep 10
+              done
+              echo "Model ${EMBEDDING_MODEL} is available."
+          env:
+            - name: WAIT_MAX_SECONDS
+              value: "900"
+            - name: OLLAMA_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: ai-endpoints
+                  key: OLLAMA_BASE_URL
+            - name: EMBEDDING_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: policy-service-config
+                  key: SPRING_AI_OLLAMA_EMBEDDING_MODEL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: policy-service
+          image: ecom/policy-service:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8084
+          envFrom:
+            - configMapRef:
+                name: platform-config
+            - configMapRef:
+                name: ai-endpoints
+            - configMapRef:
+                name: policy-service-config
+            # POLICY_DB_PASSWORD, QDRANT_API_KEY
+            - secretRef:
+                name: policy-service-secrets
+          resources:
+            # PDF parsing and the tokenizer need more memory than the other services.
+            requests:
+              cpu: 200m
+              memory: 640Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+      volumes:
+        - name: tmp
+          emptyDir: {}

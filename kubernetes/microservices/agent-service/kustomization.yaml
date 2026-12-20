@@ -1,0 +1,10 @@
+# agent-service = the Spring AI service. Needs: microservices/common (platform-config, ai-endpoints) and the Secret
+# agent-service-secrets (deploy.ps1). There is no secret.yaml: secret values are never committed.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ecom
+resources:
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+  - hpa.yaml

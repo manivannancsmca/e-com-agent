@@ -1,0 +1,19 @@
+# Inside the cluster: qdrant.ecom-ai.svc.cluster.local, REST 6333 and gRPC 6334 (policy-service uses gRPC).
+# ClusterIP only. The dashboard is opened with port-forward (kubernetes/README.md), never published.
+apiVersion: v1
+kind: Service
+metadata:
+  name: qdrant
+  labels:
+    app: qdrant
+spec:
+  type: ClusterIP
+  selector:
+    app: qdrant
+  ports:
+    - name: http
+      port: 6333
+      targetPort: http
+    - name: grpc
+      port: 6334
+      targetPort: grpc

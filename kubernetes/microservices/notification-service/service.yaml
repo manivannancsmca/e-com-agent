@@ -1,0 +1,15 @@
+# Inside the cluster: http://notification-service.ecom.svc.cluster.local:8086
+apiVersion: v1
+kind: Service
+metadata:
+  name: notification-service
+  labels:
+    app: notification-service
+spec:
+  type: ClusterIP
+  selector:
+    app: notification-service
+  ports:
+    - name: http
+      port: 8086
+      targetPort: http

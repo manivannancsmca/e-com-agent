@@ -1,0 +1,21 @@
+# One namespace per kind of workload, so infrastructure and business services stay apart and NetworkPolicies can
+# say "only the services may call Ollama". KEDA (keda) and metrics-server (kube-system) bring their own.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ecom            # the Spring Boot microservices, including the AI services (agent-service, policy-service)
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ecom-data       # MySQL, PostgreSQL + pgvector, Redis, Kafka
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ecom-ai         # Ollama (models) and Qdrant (vectors): deployed and scaled on their own
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring      # Prometheus, Grafana, Kafka exporter

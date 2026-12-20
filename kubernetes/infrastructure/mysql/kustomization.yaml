@@ -1,0 +1,8 @@
+# Needs the Secret mysql-secrets and the ConfigMap mysql-init (made by kubernetes/scripts/deploy.ps1 from .env and
+# docker/mysql/init, so the init script exists only once in the repository).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ecom-data
+resources:
+  - statefulset.yaml
+  - service.yaml

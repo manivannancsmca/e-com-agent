@@ -1,0 +1,10 @@
+# Prometheus and the Kafka exporter.  kubectl apply --server-side -k kubernetes/infrastructure/prometheus
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: monitoring
+resources:
+  - rbac.yaml
+  - configmap.yaml
+  - statefulset.yaml
+  - service.yaml
+  - kafka-exporter.yaml

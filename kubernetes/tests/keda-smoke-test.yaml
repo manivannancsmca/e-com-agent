@@ -1,0 +1,70 @@
+# KEDA smoke test: proves that KEDA reads the lag of a Kafka consumer group and scales a Deployment 0 -> N -> 0,
+# BEFORE the real policy-ingestion-worker exists (Phase 6). Nothing here reads the messages: the lag is created and
+# cleared with Kafka's own command-line tools. Steps: kubernetes/README.md, "Test KEDA".
+#
+# Same trigger settings as kubernetes/microservices/policy-ingestion-worker/scaledobject.yaml, except a short
+# cooldown (30 s instead of 300 s) so the test does not take long.
+#
+# Remove it afterwards:  kubectl delete -f kubernetes/tests/keda-smoke-test.yaml
+#   and the topic:       kubectl -n ecom-data exec kafka-0 -- /opt/kafka/bin/kafka-topics.sh \
+#                          --bootstrap-server localhost:9092 --delete --topic keda-smoke-test
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keda-smoke-test
+  namespace: ecom
+  labels:
+    app: keda-smoke-test
+spec:
+  replicas: 0 # KEDA sets this
+  selector:
+    matchLabels:
+      app: keda-smoke-test
+  template:
+    metadata:
+      labels:
+        app: keda-smoke-test
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+      containers:
+        - name: sleeper
+          image: busybox:1.37
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "sleep 3600"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: keda-smoke-test
+  namespace: ecom
+spec:
+  scaleTargetRef:
+    name: keda-smoke-test
+  pollingInterval: 10
+  cooldownPeriod: 30
+  minReplicaCount: 0
+  maxReplicaCount: 2
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka.ecom-data.svc.cluster.local:9092
+        consumerGroup: keda-smoke-test
+        topic: keda-smoke-test
+        lagThreshold: "2"
+        activationLagThreshold: "0"
+        # The group has never read anything: with "earliest" KEDA counts every message on the topic as lag.
+        offsetResetPolicy: earliest
+        allowIdleConsumers: "false"

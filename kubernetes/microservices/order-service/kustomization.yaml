@@ -1,0 +1,7 @@
+# order-service. Needs microservices/common and the Secret order-service-secrets (kubernetes/scripts/deploy.ps1).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ecom
+resources:
+  - deployment.yaml
+  - service.yaml

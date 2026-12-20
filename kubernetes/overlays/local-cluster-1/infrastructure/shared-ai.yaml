@@ -1,0 +1,29 @@
+# Option A (docs/14-kubernetes-ai-deployment.md): ONE Ollama and ONE Qdrant for both clusters, hosted here.
+# Cluster 2 calls ecom-1-control-plane:31434 (Ollama) and :31634 (Qdrant gRPC). Inside cluster 1 the services keep
+# using the ClusterIP names (ollama.ecom-ai..., qdrant.ecom-ai...) on the normal ports.
+# These ports are NOT in kind/cluster-1.yaml's extraPortMappings, so this computer and the network cannot reach them.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ollama
+  namespace: ecom-ai
+spec:
+  type: NodePort
+  externalTrafficPolicy: Local
+  ports:
+    - port: 11434
+      nodePort: 31434
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qdrant
+  namespace: ecom-ai
+spec:
+  type: NodePort
+  externalTrafficPolicy: Local
+  ports:
+    - port: 6333
+      nodePort: 31633
+    - port: 6334
+      nodePort: 31634

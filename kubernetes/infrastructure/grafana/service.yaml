@@ -1,0 +1,16 @@
+# Inside the cluster: http://grafana.monitoring.svc.cluster.local:3000. overlays/local-cluster-1 makes it NodePort
+# 30300, mapped to http://localhost:13000 by kind/cluster-1.yaml.
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  labels:
+    app: grafana
+spec:
+  type: ClusterIP
+  selector:
+    app: grafana
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

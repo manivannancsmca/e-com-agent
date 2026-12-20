@@ -1,0 +1,35 @@
+# Settings of the Ollama server, and the models the pull job downloads. No secrets here: Ollama has no login,
+# which is why it is reachable only inside the cluster (service.yaml, networkpolicy.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ollama-config
+  labels:
+    app: ollama
+data:
+  # Models downloaded by model-pull-job.yaml into the persistent volume. Keep this list in step with the models the
+  # services ask for: agent-service AGENT_CHAT_MODEL and policy-service SPRING_AI_OLLAMA_EMBEDDING_MODEL
+  # (microservices/*/configmap.yaml). Separated by spaces. A chat model and an embedding model are different kinds of
+  # model and can never replace each other.
+  #   nomic-embed-text:v1.5  embeddings, 768 numbers per vector (pgvector column vector(768), Qdrant collection size)
+  #   qwen3.5:4b             the chat model chosen with the conversation evaluation (docs/milestones/M3-report.md)
+  # To evaluate another chat model (for example a Llama model with tool support, such as llama3.1:8b), add it here,
+  # run kubernetes/scripts/pull-models.ps1, and run AgentConversationEvaluationTest before customers use it.
+  MODELS_TO_PULL: "nomic-embed-text:v1.5 qwen3.5:4b"
+
+  OLLAMA_HOST: "0.0.0.0:11434"
+  # Requests answered at the same time per model. On a CPU more than 1 only shares the same cores (no more answers
+  # per minute, each one slower). Match agent-service: replicas x AGENT_MODEL_MAX_CONCURRENT.
+  OLLAMA_NUM_PARALLEL: "1"
+  # Keep the chat model AND the embedding model in memory together. With 1, every policy search would unload the chat
+  # model, and the next chat message would wait about 30 s for it to load again.
+  OLLAMA_MAX_LOADED_MODELS: "2"
+  # Requests that may wait inside Ollama. When it is full Ollama answers 503 at once, which agent-service shows as
+  # "the assistant is busy" (MODEL_BUSY), instead of requests waiting minutes for their timeout.
+  OLLAMA_MAX_QUEUE: "16"
+  # How long a model stays loaded after its last use when the request does not say (agent-service asks for 24h,
+  # policy-service for 30m).
+  OLLAMA_KEEP_ALIVE: "24h"
+  # Local models only: no Ollama cloud models, so no prompt or document leaves the cluster.
+  OLLAMA_NO_CLOUD: "true"
+  # Never set OLLAMA_DEBUG_LOG_REQUESTS: it writes customers' prompts and policy text to files.

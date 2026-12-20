@@ -1,0 +1,141 @@
+# agent-service: the customer assistant built with Spring AI. Stateless (conversations in Redis, workflow state and
+# AI usage in MySQL), so it can run several replicas: hpa.yaml scales it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-service
+  labels:
+    app: agent-service
+spec:
+  # No "replicas" field: the HorizontalPodAutoscaler (hpa.yaml) owns the number of pods. With a value here, every
+  # "kubectl apply" would reset it.
+  selector:
+    matchLabels:
+      app: agent-service
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: agent-service
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /actuator/prometheus
+        prometheus.io/port: "8085"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # Longer than SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE (configmap.yaml): answers in progress can finish.
+      terminationGracePeriodSeconds: 150
+      initContainers:
+        # Waits until Ollama has the chat model (pulled by the job ollama-model-pull), so the first customer
+        # message does not fail on a model that is still downloading. Waits at most WAIT_MAX_SECONDS, then starts
+        # anyway: the service must start without Ollama too (the circuit breaker then hands customers to a human).
+        - name: wait-for-model
+          image: curlimages/curl:8.24.0
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              deadline=$(( $(date +%s) + WAIT_MAX_SECONDS ))
+              until curl -sf -o /dev/null "${OLLAMA_BASE_URL}/api/show" -d "{\"model\": \"${AGENT_CHAT_MODEL}\"}"; do
+                if [ "$(date +%s)" -ge "${deadline}" ]; then
+                  echo "Model ${AGENT_CHAT_MODEL} not available at ${OLLAMA_BASE_URL} after ${WAIT_MAX_SECONDS} s: starting anyway."
+                  exit 0
+                fi
+                echo "Waiting for model ${AGENT_CHAT_MODEL} at ${OLLAMA_BASE_URL} ..."
+                sleep 10
+              done
+              echo "Model ${AGENT_CHAT_MODEL} is available."
+          env:
+            - name: WAIT_MAX_SECONDS
+              value: "900"
+            - name: OLLAMA_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: ai-endpoints
+                  key: OLLAMA_BASE_URL
+            - name: AGENT_CHAT_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: agent-service-config
+                  key: AGENT_CHAT_MODEL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: agent-service
+          # Built by kubernetes/scripts/build-images.ps1 and loaded into the Kind nodes (no registry).
+          image: ecom/agent-service:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8085
+          envFrom:
+            - configMapRef:
+                name: platform-config
+            - configMapRef:
+                name: ai-endpoints
+            - configMapRef:
+                name: agent-service-config
+            # AGENT_DB_PASSWORD, REDIS_PASSWORD, AGENT_SERVICE_CLIENT_SECRET (and AGENT_OPENAI_API_KEY when set)
+            - secretRef:
+                name: agent-service-secrets
+          resources:
+            # The HPA compares CPU use with this request (70 %). Waiting for the model uses no CPU, which is why the
+            # HPA's maximum is small: see hpa.yaml.
+            requests:
+              cpu: 500m
+              memory: 768Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          # Spring Boot switches on /actuator/health/liveness and /readiness by itself on Kubernetes. Readiness does
+          # not check Ollama, MySQL or Redis: an Ollama outage must not take the whole service out of the gateway
+          # (the service answers it with an escalation, and the other endpoints still work).
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36        # up to 3 minutes for the first start (Flyway, Kafka, MCP client)
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+          lifecycle:
+            # A few seconds for the Service to stop sending new requests before the shutdown starts.
+            preStop:
+              sleep:
+                seconds: 5
+      volumes:
+        - name: tmp
+          emptyDir: {}

@@ -1,0 +1,59 @@
+# Downloads the models in ollama-config MODELS_TO_PULL into Ollama's persistent volume, through the Ollama API (the
+# same as the ollama-pull-models service in docker-compose.yml). A model already on the volume is only checked, not
+# downloaded again, so running it again is cheap. The models are NOT downloaded at every Ollama restart: they stay on
+# the volume.
+#
+# Run it again (after changing MODELS_TO_PULL): kubernetes/scripts/pull-models.ps1
+# A Job cannot be changed once created; it deletes itself one hour after it finished (ttlSecondsAfterFinished), and
+# pull-models.ps1 deletes it first.
+#
+# agent-service and policy-service wait for their model at startup (initContainer "wait-for-model"), so they do not
+# call a model that is still downloading.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ollama-model-pull
+  labels:
+    app: ollama-model-pull
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 7200       # a slow connection: about 4 GB to download the first time
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: ollama-model-pull
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: pull
+          # Same version as the server: this container only runs the "ollama" command line, which calls the server.
+          image: ollama/ollama:0.40.22
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              echo "Waiting for the Ollama server at ${OLLAMA_HOST} ..."
+              until ollama list > /dev/null 2>&1; do sleep 5; done
+              for model in ${MODELS_TO_PULL}; do
+                echo "Pulling ${model} (layers already on the volume are not downloaded again) ..."
+                ollama pull "${model}"
+              done
+              echo "Models on the server:"
+              ollama list
+          env:
+            - name: OLLAMA_HOST
+              value: http://ollama.ecom-ai.svc.cluster.local:11434
+            - name: MODELS_TO_PULL
+              valueFrom:
+                configMapKeyRef:
+                  name: ollama-config
+                  key: MODELS_TO_PULL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false

@@ -1,0 +1,19 @@
+# The RAG settings of policy-service: policy upload, chunking, embeddings, retrieval, and the copy in Qdrant.
+# Chunk size, overlap, top-K and the similarity threshold are in policy-service/src/main/resources/application.yml
+# (policy.ingestion.*, policy.search.*), chosen with the retrieval evaluation; any of them can be overridden here as
+# an environment variable, for example POLICY_SEARCH_MIN_SIMILARITY: "0.65".
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: policy-service-config
+data:
+  # The embedding model. Must be in infrastructure/ollama/configmap.yaml MODELS_TO_PULL.
+  # DO NOT change it on its own: vectors of two models cannot be compared. Another model means another vector size
+  # (policy_chunks.embedding is vector(768), POLICY_EMBEDDING_DIMENSIONS), a Flyway migration, uploading every policy
+  # again (re-embedding) and a new Qdrant collection. docs/14-kubernetes-ai-deployment.md, "Changing a model".
+  SPRING_AI_OLLAMA_EMBEDDING_MODEL: "nomic-embed-text:v1.5"
+  # The Qdrant collection of this cluster. Each cluster has its own: the sync deletes every point that is not in its
+  # own PostgreSQL, so two clusters must never share one collection (overlays/local-cluster-2 sets another name).
+  POLICY_QDRANT_COLLECTION: policy_chunks
+  # Copy every policy change to Qdrant automatically (docs/12-qdrant.md).
+  QDRANT_AUTO_SYNC: "true"

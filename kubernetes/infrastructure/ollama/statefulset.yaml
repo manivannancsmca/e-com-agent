@@ -1,0 +1,89 @@
+# Ollama: the local model server (chat model and embedding model), on the CPU.
+#
+# A StatefulSet, not a Deployment, because the downloaded models (about 4 GB) must survive restarts: the
+# volumeClaimTemplate below gives the pod its own PersistentVolumeClaim, which stays when the pod is deleted or
+# moved, and is reused by the next pod. No separate pvc.yaml is needed.
+#
+# One replica, and no HPA or KEDA: every Ollama pod loads its own copy of the models into memory (6-8 GB each), takes
+# about 30 s per model to load, and on a CPU answers one request at a time. A second pod on the same laptop only
+# shares the same CPU cores. Scaling model serving is a separate design (docs/14-kubernetes-ai-deployment.md).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ollama
+  labels:
+    app: ollama
+spec:
+  # One replica, so clients use the ClusterIP Service in service.yaml; a headless Service is only needed when each
+  # pod must be addressed by its own name.
+  serviceName: ollama
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ollama
+  template:
+    metadata:
+      labels:
+        app: ollama
+      # No prometheus.io/scrape annotation: Ollama has no Prometheus endpoint. Its latency and errors are measured by
+      # the callers (Spring AI's gen_ai_client_operation metrics), its CPU and memory by the kubelet (cAdvisor).
+    spec:
+      # Ollama answers a request in progress before it stops.
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: ollama
+          # Same version as docker-compose.yml. The image runs as root and writes to /root/.ollama.
+          image: ollama/ollama:0.40.22
+          ports:
+            - name: http
+              containerPort: 11434
+          envFrom:
+            - configMapRef:
+                name: ollama-config
+          resources:
+            # qwen3.5:4b uses about 4 GB plus its context (8192 tokens), nomic-embed-text about 0.3 GB. No CPU limit:
+            # inference uses every core it can get, and a limit would only throttle it.
+            requests:
+              cpu: "2"
+              memory: 6Gi
+            limits:
+              memory: 8Gi
+              # GPU: only on a node that really has an NVIDIA GPU, the NVIDIA container toolkit and the NVIDIA device
+              # plugin (not a default Kind node on Docker Desktop). See docs/14-kubernetes-ai-deployment.md, "GPU".
+              # nvidia.com/gpu: 1
+          volumeMounts:
+            - name: models
+              mountPath: /root/.ollama
+          securityContext:
+            allowPrivilegeEscalation: false
+          # "GET /" answers "Ollama is running" as soon as the server listens; models are loaded on first use.
+          startupProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24          # up to 2 minutes
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 30
+            # Generous: on a busy CPU the server can be slow to answer, and a restart would unload the models.
+            timeoutSeconds: 10
+            failureThreshold: 4
+  volumeClaimTemplates:
+    - metadata:
+        name: models
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # Kind's default StorageClass (local-path) keeps the files in the node container: they survive pod restarts,
+        # but NOT "kind delete cluster". Room for the two models and one more to evaluate.
+        resources:
+          requests:
+            storage: 20Gi

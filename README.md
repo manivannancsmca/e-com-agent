@@ -226,6 +226,7 @@ docker/mysql/init/      creates one schema + one restricted user per service
 docker/postgres/init/   creates policy_db, its owner policy_svc (not a superuser) and the vector extension
 docker/spring-service/  Dockerfile that builds and runs any service, with JSON logs on the console
 monitoring/             centralized logging: Grafana Loki, Alloy and Grafana (own docker-compose.yml); see monitoring/README.md
+kubernetes/             local Kubernetes (Kind) deployment: manifests, overlays, PowerShell scripts; see kubernetes/README.md
 sample-data/policies/   sample company policies + manifest.csv (metadata used by the ingest script)
 scripts/                smoke tests (also of the logging pipeline), sample-policy upload
 docs/                   documentation package (start at docs/README.md), plan, milestone reports

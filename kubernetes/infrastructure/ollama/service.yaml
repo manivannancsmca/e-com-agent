@@ -1,0 +1,18 @@
+# Inside the cluster: http://ollama.ecom-ai.svc.cluster.local:11434 (microservices/common/configmap.yaml).
+# ClusterIP: never reachable from outside the cluster. Ollama has no login, so never expose it with an Ingress,
+# a LoadBalancer or a host port. (overlays/local-cluster-1 turns it into a NodePort on Docker's "kind" network only,
+# for cluster 2.)
+apiVersion: v1
+kind: Service
+metadata:
+  name: ollama
+  labels:
+    app: ollama
+spec:
+  type: ClusterIP
+  selector:
+    app: ollama
+  ports:
+    - name: http
+      port: 11434
+      targetPort: http

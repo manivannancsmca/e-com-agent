@@ -1,0 +1,15 @@
+# Inside the cluster: mysql.ecom-data.svc.cluster.local:3306
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql
+  labels:
+    app: mysql
+spec:
+  type: ClusterIP
+  selector:
+    app: mysql
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: mysql

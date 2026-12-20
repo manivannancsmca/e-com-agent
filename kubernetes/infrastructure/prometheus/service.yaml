@@ -1,0 +1,16 @@
+# Inside the cluster: http://prometheus.monitoring.svc.cluster.local:9090 (Grafana's data source).
+# The local overlays turn it into NodePort 30090, mapped to 127.0.0.1:19090 / 29090 by kind/cluster-*.yaml.
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  labels:
+    app: prometheus
+spec:
+  type: ClusterIP
+  selector:
+    app: prometheus
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http

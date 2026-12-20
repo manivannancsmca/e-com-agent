@@ -1,0 +1,15 @@
+# Inside the cluster: http://agent-service.ecom.svc.cluster.local:8085. Customers reach it only through api-gateway.
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-service
+  labels:
+    app: agent-service
+spec:
+  type: ClusterIP
+  selector:
+    app: agent-service
+  ports:
+    - name: http
+      port: 8085
+      targetPort: http

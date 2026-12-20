@@ -1,0 +1,133 @@
+# What Prometheus collects. After a change: kubectl apply ..., then kubectl rollout restart statefulset/prometheus
+# -n monitoring (or wait a minute for the file to update and POST http://localhost:19090/-/reload).
+#
+# Metric labels never contain customer ids, order numbers or text (agent-service AgentMetrics), so nothing personal is
+# stored here. Every series of a pod gets the labels namespace, pod and app (the pod's "app" label).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  labels:
+    app: prometheus
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+
+    scrape_configs:
+      - job_name: prometheus
+        static_configs:
+          - targets: ["localhost:9090"]
+
+      # Every pod with the annotation prometheus.io/scrape: "true": the Spring Boot services (/actuator/prometheus,
+      # with Spring AI's gen_ai_* metrics and agent-service's agent_* metrics) and the Kafka exporter.
+      - job_name: pods
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [ecom, ecom-data, ecom-ai, monitoring]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_pod_phase]
+            action: drop
+            regex: Succeeded|Failed
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            regex: (.+)
+            target_label: __metrics_path__
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            target_label: app
+
+      # Qdrant: /metrics needs an API key; Prometheus uses the READ-ONLY key (Secret prometheus-qdrant-key).
+      # Collections, points, request counts and latency per endpoint, memory.
+      - job_name: qdrant
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [ecom-ai]
+        authorization:
+          credentials_file: /etc/prometheus/secrets/qdrant-read-only-api-key
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app, __meta_kubernetes_pod_container_port_name]
+            action: keep
+            regex: qdrant;http
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            target_label: app
+
+      # KEDA operator: the lag KEDA sees for each ScaledObject (keda_scaler_metrics_value) and scaler errors.
+      - job_name: keda
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [keda]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app, __meta_kubernetes_pod_container_port_name]
+            action: keep
+            regex: keda-operator;metrics
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            target_label: app
+
+      # CPU and memory of every container, from the kubelet (cAdvisor), through the API server. This is where
+      # Ollama's resource use comes from: Ollama itself has no Prometheus endpoint.
+      - job_name: kubelet-cadvisor
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            regex: (.+)
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/$1/proxy/metrics/cadvisor
+        metric_relabel_configs:
+          # Only what the dashboards use, only for this platform's namespaces: fewer series, less memory.
+          - source_labels: [__name__]
+            action: keep
+            regex: container_cpu_usage_seconds_total|container_memory_working_set_bytes|container_cpu_cfs_throttled_periods_total|container_cpu_cfs_periods_total
+          - source_labels: [namespace]
+            action: keep
+            regex: ecom|ecom-data|ecom-ai|monitoring|keda
+
+      # Results of the liveness and readiness probes (prober_probe_total): "is Ollama / Qdrant up and ready".
+      - job_name: kubelet-probes
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            regex: (.+)
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/$1/proxy/metrics/probes
+        metric_relabel_configs:
+          - source_labels: [namespace]
+            action: keep
+            regex: ecom|ecom-data|ecom-ai|monitoring

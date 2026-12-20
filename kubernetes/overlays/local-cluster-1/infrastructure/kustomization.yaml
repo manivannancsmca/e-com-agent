@@ -1,0 +1,50 @@
+# Cluster ecom-1, step 1 of 2: data stores, the SHARED AI infrastructure (Ollama, Qdrant) and monitoring.
+# Applied by kubernetes/scripts/deploy.ps1 -Cluster 1, after KEDA and metrics-server, before the microservices:
+#   kubectl --context kind-ecom-1 apply --server-side -k kubernetes/overlays/local-cluster-1/infrastructure
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../infrastructure/namespaces
+  - ../../../infrastructure/mysql
+  - ../../../infrastructure/postgres
+  - ../../../infrastructure/redis
+  - ../../../infrastructure/kafka
+  - ../../../infrastructure/ollama
+  - ../../../infrastructure/qdrant
+  - ../../../infrastructure/prometheus
+  - ../../../infrastructure/grafana
+patches:
+  # Grafana and Prometheus on this computer (kind/cluster-1.yaml maps the NodePorts to 127.0.0.1).
+  - path: local-access.yaml
+  # Option A: cluster 2 uses this cluster's Ollama and Qdrant. NodePorts on the node container, reachable only from
+  # Docker's "kind" network (not mapped to the host). externalTrafficPolicy Local keeps the caller's address, so the
+  # NetworkPolicies below can allow cluster 2's node.
+  - path: shared-ai.yaml
+  - target:
+      kind: NetworkPolicy
+      name: ollama-allow-clients
+    patch: |-
+      - op: add
+        path: /spec/ingress/-
+        value:
+          # Containers on Docker's networks (172.16.0.0/12): cluster 2's node. Pods of this cluster (10.244.0.0/16)
+          # are not in this range. Check the "kind" network with: docker network inspect kind
+          from:
+            - ipBlock:
+                cidr: 172.16.0.0/12
+          ports:
+            - port: 11434
+              protocol: TCP
+  - target:
+      kind: NetworkPolicy
+      name: qdrant-allow-clients
+    patch: |-
+      - op: add
+        path: /spec/ingress/-
+        value:
+          from:
+            - ipBlock:
+                cidr: 172.16.0.0/12
+          ports:
+            - port: 6334
+              protocol: TCP

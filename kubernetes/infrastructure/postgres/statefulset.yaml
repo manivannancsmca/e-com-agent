@@ -1,0 +1,78 @@
+# PostgreSQL 17 + pgvector: policy_db, the MASTER copy of the policies (documents, metadata, versions, chunks and
+# their vectors). The policy search used by the assistant runs here (hybrid: pgvector + full text); Qdrant holds a
+# copy of the vectors. Created on the first start by docker/postgres/init/01-create-policy-db.sh (ConfigMap
+# postgres-init, made by deploy.ps1). Passwords: Secret postgres-secrets.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels:
+    app: postgres
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:pg17
+          ports:
+            - name: postgres
+              containerPort: 5432
+          envFrom:
+            # POSTGRES_PASSWORD (the admin, used only by the init script) and POLICY_DB_PASSWORD
+            - secretRef:
+                name: postgres-secrets
+          env:
+            - name: POSTGRES_USER
+              value: postgres
+            # A folder below the mount point: PostgreSQL refuses a data directory that is itself a mount point
+            # containing other files.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-d", "policy_db"]
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-d", "policy_db"]
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+      volumes:
+        - name: init
+          configMap:
+            name: postgres-init
+            defaultMode: 0555
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi

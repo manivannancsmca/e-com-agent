@@ -1,0 +1,16 @@
+# Inside the cluster: http://api-gateway.ecom.svc.cluster.local:8080
+# The local overlays make it NodePort 30080 (kubernetes/overlays/local-cluster-*/microservices).
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-gateway
+  labels:
+    app: api-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app: api-gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

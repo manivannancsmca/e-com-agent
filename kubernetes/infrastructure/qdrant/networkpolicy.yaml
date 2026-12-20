@@ -1,0 +1,28 @@
+# Only the microservices (policy-service, namespace ecom) and Prometheus (namespace monitoring) may call Qdrant.
+# The API key is still required: this is a second fence, not the only one.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: qdrant-allow-clients
+spec:
+  podSelector:
+    matchLabels:
+      app: qdrant
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ecom
+      ports:
+        - port: 6333
+          protocol: TCP
+        - port: 6334
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 6333
+          protocol: TCP

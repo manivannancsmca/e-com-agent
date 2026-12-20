@@ -1,0 +1,18 @@
+# Cluster ecom-2, step 2 of 2: the same microservices as cluster 1, using cluster 1's Ollama and Qdrant.
+#   kubectl --context kind-ecom-2 apply --server-side -k kubernetes/overlays/local-cluster-2/microservices
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../microservices/common
+  - ../../../microservices/user-service
+  - ../../../microservices/order-service
+  - ../../../microservices/inventory-service
+  - ../../../microservices/policy-service
+  - ../../../microservices/agent-service
+  - ../../../microservices/notification-service
+  - ../../../microservices/api-gateway
+  # Phase 6: enable once policy-service has the ingestion-worker profile (see its kustomization.yaml).
+  # - ../../../microservices/policy-ingestion-worker
+patches:
+  - path: local-access.yaml
+  - path: shared-ai.yaml

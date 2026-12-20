@@ -1,0 +1,10 @@
+# Qdrant, deployable on its own:  kubectl apply --server-side -k kubernetes/infrastructure/qdrant
+# Needs the Secret qdrant-secrets (keys QDRANT__SERVICE__API_KEY, QDRANT__SERVICE__READ_ONLY_API_KEY), which
+# kubernetes/scripts/deploy.ps1 creates from .env. There is no secret.yaml: secret values are never committed.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ecom-ai
+resources:
+  - statefulset.yaml
+  - service.yaml
+  - networkpolicy.yaml

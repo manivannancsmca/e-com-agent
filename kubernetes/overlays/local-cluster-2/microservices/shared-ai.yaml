@@ -1,0 +1,23 @@
+# Option A: this cluster uses cluster 1's Ollama and Qdrant, through cluster 1's node container (ecom-1-control-plane,
+# a name Docker's "kind" network resolves) and the NodePorts of overlays/local-cluster-1/infrastructure/shared-ai.yaml.
+# When cluster 1 is down, the assistant and the policy search of this cluster lose their models too.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-endpoints
+  namespace: ecom
+data:
+  OLLAMA_BASE_URL: http://ecom-1-control-plane:31434
+  QDRANT_HOST: ecom-1-control-plane
+  QDRANT_GRPC_PORT: "31634"
+---
+# This cluster's own collection in the shared Qdrant. The two clusters have different PostgreSQL databases (different
+# chunk ids), and policy-service's sync deletes every point its own database does not have: in one shared collection
+# each cluster would keep deleting the other's points.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: policy-service-config
+  namespace: ecom
+data:
+  POLICY_QDRANT_COLLECTION: policy_chunks_ecom_2

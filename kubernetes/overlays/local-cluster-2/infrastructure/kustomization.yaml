@@ -1,0 +1,14 @@
+# Cluster ecom-2, step 1 of 2: its own data stores and Prometheus. NO Ollama, Qdrant or Grafana: it uses those of
+# cluster 1 (option A). Its databases and Kafka are its own: the two clusters do NOT share business data.
+#   kubectl --context kind-ecom-2 apply --server-side -k kubernetes/overlays/local-cluster-2/infrastructure
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../infrastructure/namespaces
+  - ../../../infrastructure/mysql
+  - ../../../infrastructure/postgres
+  - ../../../infrastructure/redis
+  - ../../../infrastructure/kafka
+  - ../../../infrastructure/prometheus
+patches:
+  - path: local-access.yaml
