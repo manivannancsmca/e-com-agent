@@ -183,8 +183,11 @@ springdoc:
     path: /swagger-ui.html
 
 # Logging: the shared settings (readable console with the correlation id, JSON log file for Grafana Loki, service
-# name and environment in every line) come from platform-logging: ecom-logging-defaults.yml. Override a value here
-# for this service only, for example DEBUG for its own classes (also shows LoggingAspect's "started" lines):
-# logging:
-#   level:
-#     com.ecom.order: DEBUG
+# name and environment in every line) come from platform-logging: ecom-logging-defaults.yml. Values here are for
+# this service only.
+logging:
+  level:
+    # DEBUG for this service's own classes: LoggingAspect logs every business call ("OrderService.getOrder started",
+    # "... completed in 11 ms"), so order activity is visible in Grafana. About four lines per request; to turn it
+    # down, for example in production: LOGGING_LEVEL_COM_ECOM_ORDER=INFO (environment variable or .env).
+    com.ecom.order: DEBUG

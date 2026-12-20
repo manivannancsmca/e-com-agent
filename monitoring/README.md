@@ -295,8 +295,11 @@ method of the `@Service` and `@RestController` classes in the `com.ecom` package
 | expected exception (not found, conflict, invalid input, not allowed ...) | INFO | `OrderService.getOrder ended with NotFoundException after 3 ms: Order ORD-9 was not found` |
 | any other exception | WARN | `OrderService.placeOrder failed with IllegalStateException after 12 ms: ...` |
 
-* DEBUG is off by default. For one service or package: `logging.level.com.ecom.order=DEBUG` (application.yml,
-  environment variable `LOGGING_LEVEL_COM_ECOM_ORDER=DEBUG`, or `--logging.level.com.ecom.order=DEBUG`).
+* DEBUG is off by default, except in order-service and inventory-service: their application.yml sets
+  `com.ecom.order` and `com.ecom.inventory` to DEBUG, so order and product activity shows in Grafana. To change
+  the level of one service or package: `logging.level.com.ecom.policy=DEBUG` (application.yml, environment variable
+  `LOGGING_LEVEL_COM_ECOM_POLICY=DEBUG`, or `--logging.level.com.ecom.policy=DEBUG`). In production, turn the two
+  down with `LOGGING_LEVEL_COM_ECOM_ORDER=INFO` and `LOGGING_LEVEL_COM_ECOM_INVENTORY=INFO`.
 * An exception is logged once, in one line without a stack trace, at the method where it appeared. The stack trace
   is logged by the code that handles the exception. The exception itself is passed on unchanged: the aspect never
   changes what a method does.
